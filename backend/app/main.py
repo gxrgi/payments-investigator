@@ -1,0 +1,198 @@
+import asyncio
+import json
+import logging
+import time
+from collections import defaultdict, deque
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+from typing import Literal
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
+
+from . import config, db, simulator, snapshot, stream, stripe_processor
+
+log = logging.getLogger("payments")
+
+
+class Hub:
+    """Holds the latest snapshot and wakes every connected dashboard."""
+
+    def __init__(self) -> None:
+        self.viewers = 0
+        self.latest: str | None = None
+        self.version = 0
+        self.changed = asyncio.Condition()
+        self.watched = asyncio.Event()
+        self.migrated = asyncio.Event()
+
+    async def broadcast(self, data: dict) -> None:
+        async with self.changed:
+            self.latest = json.dumps(data, default=str)
+            self.version += 1
+            self.changed.notify_all()
+
+
+class RateLimit:
+    def __init__(self) -> None:
+        self.hits: dict[str, deque[float]] = defaultdict(deque)
+
+    def allow(self, key: str, limit: int) -> bool:
+        now = time.monotonic()
+        for k in [k for k, q in self.hits.items() if not q or now - q[-1] > 60]:
+            del self.hits[k]
+        q = self.hits[key]
+        while q and now - q[0] > 60:
+            q.popleft()
+        if len(q) >= limit:
+            return False
+        q.append(now)
+        return True
+
+
+async def tick(conn) -> None:
+    """One step of the world. The order matters: after a pause, overdue payouts are
+    delivered before deadlines are checked, so a nap never looks like missing money."""
+    now = datetime.now(timezone.utc)
+    await simulator.background_traffic(conn, now)
+    await simulator.emit_due(conn, now)
+    while await stream.consume(conn, now) == 200:
+        pass
+    await stream.check_deadlines(conn, now)
+
+
+async def worker(app: FastAPI) -> None:
+    hub, pool = app.state.hub, app.state.pool
+    while True:
+        # Sleep until someone is watching. This keeps the free database free.
+        await hub.watched.wait()
+        started = time.monotonic()
+        try:
+            async with pool.connection() as conn:
+                if not hub.migrated.is_set():
+                    await db.migrate(conn)
+                    hub.migrated.set()
+                await tick(conn)
+                data = await snapshot.build(conn)
+                if sum(data["counts"].values()) > config.MAX_PAYMENTS:
+                    await db.clear_demo_data(conn)
+            await hub.broadcast(data)
+        except Exception:
+            log.exception("tick failed; retrying")
+            await asyncio.sleep(2)
+        await asyncio.sleep(max(0.05, config.TICK_SECONDS - (time.monotonic() - started)))
+
+
+async def stripe_worker(app: FastAPI) -> None:
+    """Separate from the main loop so a slow Stripe call never freezes the dashboard."""
+    hub, pool, stripe = app.state.hub, app.state.pool, app.state.stripe
+    await hub.migrated.wait()
+    next_order = 0.0
+    while True:
+        await hub.watched.wait()
+        try:
+            async with pool.connection() as conn:
+                if time.monotonic() >= next_order:
+                    next_order = time.monotonic() + config.STRIPE_ORDER_EVERY_SECONDS
+                    await stripe_processor.place_order(conn, datetime.now(timezone.utc))
+                await stripe_processor.advance(conn, stripe, datetime.now(timezone.utc))
+        except Exception:
+            log.exception("stripe step failed; retrying")
+            await asyncio.sleep(5)
+        await asyncio.sleep(1)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    if not config.DATABASE_URL:
+        raise RuntimeError("DATABASE_URL is not set")
+    app.state.hub = Hub()
+    app.state.limits = RateLimit()
+    app.state.pool = db.make_pool(config.DATABASE_URL)
+    await app.state.pool.open()
+    app.state.stripe = (stripe_processor.StripeGateway(config.STRIPE_SECRET_KEY)
+                        if config.STRIPE_SECRET_KEY else None)
+    tasks = [asyncio.create_task(worker(app))]
+    if app.state.stripe:
+        tasks.append(asyncio.create_task(stripe_worker(app)))
+    yield
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+    await app.state.pool.close()
+
+
+app = FastAPI(title="Payments investigator", lifespan=lifespan)
+app.add_middleware(CORSMiddleware, allow_origins=config.ALLOWED_ORIGINS,
+                   allow_methods=["GET", "POST"], allow_headers=["Content-Type"])
+
+
+@app.get("/health")
+async def health() -> dict:
+    # Deliberately skips the database, so health checks do not wake it.
+    return {"ok": True}
+
+
+@app.get("/api/stream")
+async def live(request: Request) -> StreamingResponse:
+    hub: Hub = request.app.state.hub
+
+    async def feed():
+        hub.viewers += 1
+        hub.watched.set()
+        seen = 0
+        try:
+            while True:
+                message = ": keep-alive\n\n"
+                try:
+                    async with asyncio.timeout(10):
+                        async with hub.changed:
+                            await hub.changed.wait_for(lambda: hub.version > seen)
+                            seen = hub.version
+                            message = f"data: {hub.latest}\n\n"
+                except TimeoutError:
+                    pass
+                yield message
+        finally:
+            hub.viewers -= 1
+            if hub.viewers == 0:
+                hub.watched.clear()
+
+    return StreamingResponse(feed(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+@app.post("/api/stripe/webhook")
+async def stripe_webhook(request: Request) -> dict:
+    if not (request.app.state.stripe and config.STRIPE_WEBHOOK_SECRET):
+        raise HTTPException(404, "Stripe is not connected")
+    # The signature covers the exact bytes, so verify before parsing.
+    charge = stripe_processor.verified_charge(
+        await request.body(), request.headers.get("stripe-signature"),
+        config.STRIPE_WEBHOOK_SECRET)
+    if charge:
+        async with request.app.state.pool.connection() as conn:
+            await stripe_processor.record_charge(
+                conn, request.app.state.stripe, charge, datetime.now(timezone.utc))
+    return {"received": True}
+
+
+class FaultRequest(BaseModel):
+    kind: Literal["duplicate_charge", "missing_settlement", "wrong_fee"]
+
+
+@app.post("/api/faults", status_code=201)
+async def break_something(body: FaultRequest, request: Request) -> dict:
+    if not request.app.state.hub.watched.is_set():
+        raise HTTPException(409, "Open the dashboard first")
+    limits: RateLimit = request.app.state.limits
+    visitor = request.client.host if request.client else "unknown"
+    if not (limits.allow(f"visitor:{visitor}", config.FAULTS_PER_MINUTE_PER_VISITOR)
+            and limits.allow("total", config.FAULTS_PER_MINUTE_TOTAL)):
+        raise HTTPException(429, "That's a lot of broken payments. Try again in a minute.")
+    async with request.app.state.pool.connection() as conn:
+        order_id = await simulator.create_payment(
+            conn, datetime.now(timezone.utc), body.kind, by_visitor=True)
+    return {"order_id": order_id}

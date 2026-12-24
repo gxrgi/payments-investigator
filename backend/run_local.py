@@ -14,5 +14,5 @@ if __name__ == "__main__":
                 os.environ.setdefault(name.strip(), value.strip().strip("\"'"))
     server = pgserver.get_server(Path(__file__).parent / ".localdb")
     os.environ["DATABASE_URL"] = server.get_uri()
-    uvicorn.run("app.main:app", host="127.0.0.1", port=8000,
+    uvicorn.run("app.main:app", host="127.0.0.1", port=8000, timeout_graceful_shutdown=3,
                 app_dir=str(Path(__file__).parent))

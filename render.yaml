@@ -14,7 +14,7 @@ services:
       - key: DATABASE_URL
         sync: false
       - key: ALLOWED_ORIGINS
-        sync: false
+        value: https://payments-investigator.vercel.app,http://localhost:3000
       - key: STRIPE_SECRET_KEY
         sync: false
       - key: STRIPE_WEBHOOK_SECRET

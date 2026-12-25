@@ -88,6 +88,10 @@ CREATE TABLE IF NOT EXISTS exceptions (
     resolution  TEXT
 );
 
+-- Possible causes with probabilities, most likely first.
+ALTER TABLE exceptions ADD COLUMN IF NOT EXISTS ranking JSONB;
+ALTER TABLE exceptions ADD COLUMN IF NOT EXISTS second_look BOOLEAN NOT NULL DEFAULT false;
+
 -- The simulated outside world: events that have not happened yet.
 CREATE TABLE IF NOT EXISTS scheduled_events (
     event_id TEXT PRIMARY KEY,

@@ -1,6 +1,8 @@
 """Everything the dashboard shows, read in one consistent transaction."""
 from psycopg import AsyncConnection
 
+from . import faults, ranker
+
 
 async def build(conn: AsyncConnection) -> dict:
     async with conn.transaction():
@@ -20,8 +22,10 @@ async def build(conn: AsyncConnection) -> dict:
         # Open cases first; recently closed ones stay visible so a visitor can
         # see a late payout clear itself.
         exceptions = await rows(
-            """SELECT order_id, kind, impact_cents, evidence, opened_at, resolved_at, resolution
-               FROM exceptions ORDER BY opened_at DESC LIMIT 12""")
+            """SELECT e.order_id, e.kind, impact_cents, evidence, opened_at, resolved_at,
+                      resolution, ranking, f.kind AS actual_cause
+               FROM exceptions e LEFT JOIN injected_faults f USING (order_id)
+               ORDER BY opened_at DESC LIMIT 12""")
         payments = await rows(
             """SELECT order_id, order_cents, jsonb_array_length(captures) AS captures,
                       jsonb_array_length(settlements) AS settlements, status, source, first_seen_at
@@ -30,6 +34,15 @@ async def build(conn: AsyncConnection) -> dict:
             """SELECT count(*) AS injected,
                       count(e.order_id) FILTER (WHERE e.kind = COALESCE(f.symptom, f.kind)) AS identified
                FROM injected_faults f LEFT JOIN exceptions e USING (order_id)"""))[0]
+        # Did the ranker name the true cause of the faults we planted?
+        causes = (await rows(
+            f"""SELECT count(*) FILTER (WHERE sure AND right_cause) AS right,
+                       count(*) FILTER (WHERE sure AND NOT right_cause) AS wrong,
+                       count(*) FILTER (WHERE NOT sure) AS unsure
+                FROM (SELECT (e.ranking->0->>'p')::float >= {ranker.ANSWER_FROM} AS sure,
+                             e.ranking->0->>'cause' = f.kind AS right_cause
+                      FROM injected_faults f JOIN exceptions e USING (order_id)
+                      WHERE e.ranking IS NOT NULL) ranked"""))[0]
         late = (await rows(
             "SELECT count(*) AS n FROM exceptions WHERE resolved_at IS NOT NULL"))[0]["n"]
         stripe = (await rows(
@@ -42,8 +55,11 @@ async def build(conn: AsyncConnection) -> dict:
         "open": open_summary,
         "ledger": ledger,
         "ledger_sum_cents": sum(r["balance_cents"] for r in ledger),
-        "exceptions": exceptions,
+        "exceptions": [
+            {**e, "actual_cause": faults.PAYOUT_LATE if e["resolved_at"] else e["actual_cause"]}
+            for e in exceptions],
+        "answer_from": ranker.ANSWER_FROM,
         "payments": payments,
         "stripe": stripe,
-        "score": {**score, "closed_as_late": late},
+        "score": {**score, "closed_as_late": late, "causes": causes},
     }

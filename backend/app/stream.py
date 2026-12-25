@@ -4,20 +4,13 @@ from datetime import datetime
 from psycopg import AsyncConnection
 from psycopg.types.json import Jsonb
 
-from . import config
-from .matching import Payment, evaluate
+from . import config, ranker
+from .matching import MISSING_SETTLEMENT, Payment, evaluate
+from .stream_types import (CAPTURED, ORDER_PLACED, PAYOUT_HELD, PAYOUT_SENT, RECORDS, REFUNDED,
+                           SETTLED, UNMATCHED_CREDIT)
 
-ORDER_PLACED = "shop.order_placed"
-CAPTURED = "processor.captured"
-SETTLED = "bank.settled"
-
-# Each party's other records. The matching engine ignores them; they are what an
-# investigation looks through.
-REFUNDED = "processor.refunded"
-PAYOUT_SENT = "processor.payout_sent"
-PAYOUT_HELD = "processor.payout_held"
-UNMATCHED_CREDIT = "bank.unmatched_credit"
-RECORDS = (REFUNDED, PAYOUT_SENT, PAYOUT_HELD, UNMATCHED_CREDIT)
+__all__ = ["CAPTURED", "ORDER_PLACED", "PAYOUT_HELD", "PAYOUT_SENT", "RECORDS", "REFUNDED",
+           "SETTLED", "UNMATCHED_CREDIT", "check_deadlines", "consume", "publish", "reconcile"]
 
 CONSUMER = "reconciler"
 _PUBLISH_LOCK = 7301
@@ -140,12 +133,16 @@ async def reconcile(conn: AsyncConnection, order_id: str, judged_at: datetime,
     await conn.execute("UPDATE payments SET status = %s WHERE order_id = %s",
                        (verdict.status, order_id))
     if verdict.status == "exception":
+        ranking = await ranker.investigate(conn, verdict.kind, row, now)
         await conn.execute(
-            """INSERT INTO exceptions (order_id, kind, impact_cents, evidence, opened_at)
-               VALUES (%s, %s, %s, %s, %s)
+            """INSERT INTO exceptions
+                 (order_id, kind, impact_cents, evidence, opened_at, ranking)
+               VALUES (%s, %s, %s, %s, %s, %s)
                ON CONFLICT (order_id) DO UPDATE SET kind = EXCLUDED.kind,
-                   impact_cents = EXCLUDED.impact_cents, evidence = EXCLUDED.evidence""",
-            (order_id, verdict.kind, verdict.impact_cents, Jsonb(verdict.evidence), now))
+                   impact_cents = EXCLUDED.impact_cents, evidence = EXCLUDED.evidence,
+                   ranking = EXCLUDED.ranking""",
+            (order_id, verdict.kind, verdict.impact_cents, Jsonb(verdict.evidence), now,
+             Jsonb(ranking) if ranking else None))
     elif verdict.status == "matched":
         await conn.execute(
             """UPDATE exceptions SET resolved_at = %s, resolution = 'Payout arrived late'
@@ -160,5 +157,13 @@ async def check_deadlines(conn: AsyncConnection, now: datetime) -> int:
                WHERE status = 'pending' AND settle_by < %s ORDER BY settle_by LIMIT 200""", (now,))
         overdue = await cur.fetchall()
         for row in overdue:
+            await reconcile(conn, row["order_id"], now, now)
+        # Judge open cases once more when a payout that was only late would have arrived.
+        cur = await conn.execute(
+            """UPDATE exceptions e SET second_look = true FROM payments p
+               WHERE p.order_id = e.order_id AND e.kind = %s AND e.resolved_at IS NULL
+                 AND NOT e.second_look AND p.settle_by < %s RETURNING e.order_id""",
+            (MISSING_SETTLEMENT, now - config.SECOND_LOOK_AFTER))
+        for row in await cur.fetchall():
             await reconcile(conn, row["order_id"], now, now)
     return len(overdue)

@@ -8,7 +8,7 @@ import psycopg
 import pytest
 from psycopg.rows import dict_row
 
-from app import db, faults, simulator, snapshot, stream
+from app import db, faults, ranker, simulator, snapshot, stream
 
 T0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
 SEC = lambda s: T0 + timedelta(seconds=s)  # noqa: E731
@@ -120,7 +120,27 @@ def test_every_cause_shows_its_symptom_and_books_balance(run, cause, clue_hidden
     assert [(e["order_id"], e["kind"]) for e in snap["exceptions"]] == [
         (order_id, faults.SYMPTOM_OF[cause])]
     assert snap["score"]["identified"] == 1
+    top = snap["exceptions"][0]["ranking"][0]
+    if not clue_hidden:
+        assert top["cause"] == cause and top["p"] >= ranker.ANSWER_FROM
+    elif faults.SYMPTOM_OF[cause] == "duplicate_charge":
+        assert top["p"] < ranker.ANSWER_FROM and snap["score"]["causes"]["unsure"] == 1
     assert snap["ledger_sum_cents"] == 0
+
+
+def test_second_look_stops_blaming_lateness(run):
+    async def scenario(conn):
+        await send(conn, ORDER, CHARGE)  # No record of the payout at all.
+        await stream.consume(conn, SEC(1))
+        tops = []
+        for s in (9, 17, 19):
+            await stream.check_deadlines(conn, SEC(s))
+            tops.append((await one(conn, "SELECT ranking->0 AS top FROM exceptions"))["top"])
+        return tops
+    first, before, second = run(scenario)
+    assert first["cause"] == faults.PAYOUT_LATE and first["p"] > ranker.ANSWER_FROM
+    assert before == first
+    assert second["cause"] != faults.PAYOUT_LATE and second["p"] < ranker.ANSWER_FROM
 
 
 def test_healthy_payments_raise_no_alarms(run):

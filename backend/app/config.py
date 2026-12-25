@@ -22,6 +22,8 @@ HIDDEN_CLUE_RATE = 0.2
 
 # Real payouts take days. The demo squeezes that into seconds.
 SETTLEMENT_WINDOW = timedelta(seconds=8)
+# A payout still missing this long after its window is probably not just late.
+SECOND_LOOK_AFTER = timedelta(seconds=10)
 
 # Free database storage is limited, so old demo data is cleared.
 MAX_PAYMENTS = 20_000

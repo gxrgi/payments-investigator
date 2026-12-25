@@ -28,6 +28,9 @@ SYMPTOM_OF = {
 }
 CAUSES = tuple(SYMPTOM_OF)
 
+# Not a fault: the payout is slow and will arrive. It looks just like a missing one at first.
+PAYOUT_LATE = "payout_late"
+
 # What each dashboard button does. "surprise" picks any cause.
 BUTTONS = {
     DUPLICATE_CHARGE: CHARGE_RETRIED,

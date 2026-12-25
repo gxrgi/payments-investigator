@@ -18,6 +18,8 @@ export type Exception = {
   opened_at: string;
   resolved_at: string | null;
   resolution: string | null;
+  ranking?: { cause: string; p: number }[] | null;
+  actual_cause?: string | null;
 };
 
 export type Payment = {
@@ -38,7 +40,13 @@ export type Snapshot = {
   exceptions: Exception[];
   payments: Payment[];
   stripe: { n: number; captured: number };
-  score: { injected: number; identified: number; closed_as_late: number };
+  answer_from?: number;
+  score: {
+    injected: number;
+    identified: number;
+    closed_as_late: number;
+    causes?: { right: number; wrong: number; unsure: number };
+  };
 };
 
 export type Experiment = { orderId: string; kind: Fault; found: Exception | null };
@@ -64,9 +72,9 @@ export function useLivePayments() {
         const next: Snapshot = JSON.parse(e.data);
         setSnapshot(next);
         setConnected(true);
-        // Keep the visitor's result even after newer cases push it off the list.
+        // Keep the last result even after newer cases push it off the list.
         setExperiment((x) => {
-          if (!x || x.found) return x;
+          if (!x) return x;
           const found = next.exceptions.find((ex) => ex.order_id === x.orderId);
           return found ? { ...x, found } : x;
         });

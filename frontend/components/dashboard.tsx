@@ -46,12 +46,17 @@ const KIND_NAMES: Record<Exception["kind"], string> = {
   settlement_mismatch: "Payout amount is off",
 };
 
-// One mismatch can have several causes, and the three records alone cannot tell them apart.
-const POSSIBLE_CAUSES: Partial<Record<Exception["kind"], string>> = {
-  duplicate_charge: "the charge was retried by mistake, or the customer really bought twice",
-  wrong_fee: "the processor overcharged, or a foreign card has a higher agreed fee",
-  missing_settlement: "it got lost, was held for review, or arrived under a mistyped reference",
-  settlement_mismatch: "a refund nobody told the shop about, or the bank kept a fee",
+const CAUSE_NAMES: Record<string, string> = {
+  charge_retried: "Charge retried by mistake",
+  second_purchase: "Customer really bought twice",
+  fee_overcharged: "Processor overcharged",
+  foreign_card: "Higher agreed fee for a foreign card",
+  payout_lost: "Payout lost on the way",
+  payout_misdirected: "Payout sent under a mistyped reference",
+  payout_held: "Payout held for review",
+  payout_late: "Payout is only running late",
+  unreported_refund: "Refund the shop was not told about",
+  bank_fee: "Bank kept a fee",
 };
 
 // Credits are stored as negatives, so accounts that normally hold credits are flipped.
@@ -89,7 +94,11 @@ export function Dashboard() {
 
       {snapshot ? (
         <>
-          <BreakSomething experiment={experiment} onBreak={breakPayment} />
+          <BreakSomething
+            experiment={experiment}
+            onBreak={breakPayment}
+            answerFrom={snapshot.answer_from}
+          />
           <div className="mt-6 grid items-start gap-6 lg:grid-cols-[3fr_2fr]">
             <Payments snapshot={snapshot} highlight={experiment?.orderId} />
             <Exceptions snapshot={snapshot} />
@@ -122,9 +131,11 @@ export function Dashboard() {
 function BreakSomething({
   experiment,
   onBreak,
+  answerFrom,
 }: {
   experiment: Experiment | null;
   onBreak: (kind: Fault) => Promise<void>;
+  answerFrom?: number;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -167,7 +178,7 @@ function BreakSomething({
               <span className="font-mono text-sm">{experiment.orderId}</span>
             </p>
             <Evidence lines={experiment.found.evidence} />
-            <PossibleCauses kind={experiment.found.kind} />
+            <Causes found={experiment.found} answerFrom={answerFrom} />
           </div>
         ) : experiment ? (
           <p className="text-muted">
@@ -258,7 +269,7 @@ function Exceptions({ snapshot }: { snapshot: Snapshot }) {
               {!e.resolved_at && (
                 <>
                   <Evidence lines={e.evidence} />
-                  <PossibleCauses kind={e.kind} />
+                  <Causes found={e} answerFrom={snapshot.answer_from} />
                 </>
               )}
             </li>
@@ -279,10 +290,40 @@ function Evidence({ lines }: { lines: string[] }) {
   );
 }
 
-function PossibleCauses({ kind }: { kind: Exception["kind"] }) {
-  const causes = POSSIBLE_CAUSES[kind];
-  return causes ? <p className="mt-1 text-sm text-muted">Possible causes: {causes}.</p> : null;
+function Causes({ found, answerFrom = 0.75 }: { found: Exception; answerFrom?: number }) {
+  const { ranking, actual_cause } = found;
+  if (!ranking?.length) return null;
+  const sure = ranking[0].p >= answerFrom;
+  const right = ranking[0].cause === actual_cause;
+  return (
+    <div className="mt-3 text-sm">
+      <p className="font-medium">
+        {sure ? `Likely cause: ${CAUSE_NAMES[ranking[0].cause]}` : "Unsure. A person should check."}
+      </p>
+      <ul className="mt-1 text-muted">
+        {ranking
+          .filter((r, i) => i === 0 || r.p >= 0.01)
+          .map((r) => (
+            <li key={r.cause} className="flex gap-3">
+              <span className="w-10 shrink-0 text-right tabular-nums">{percent(r.p)}</span>
+              {CAUSE_NAMES[r.cause]}
+            </li>
+          ))}
+      </ul>
+      {actual_cause && (
+        <p className="mt-1 text-muted">
+          Answer key: {CAUSE_NAMES[actual_cause]}.{" "}
+          {sure && (
+            <span className={right ? "text-good" : "text-bad"}>{right ? "✓ Right" : "✕ Wrong"}</span>
+          )}
+        </p>
+      )}
+    </div>
+  );
 }
+
+// Never claim certainty: the model has none.
+const percent = (p: number) => (p > 0.99 ? ">99%" : `${Math.round(p * 100)}%`);
 
 function Ledger({ snapshot }: { snapshot: Snapshot }) {
   const balances = new Map(snapshot.ledger.map((r) => [r.account, r.balance_cents]));
@@ -307,16 +348,31 @@ function Ledger({ snapshot }: { snapshot: Snapshot }) {
 }
 
 function Score({ snapshot }: { snapshot: Snapshot }) {
-  const { injected, identified, closed_as_late } = snapshot.score;
+  const { injected, identified, closed_as_late, causes } = snapshot.score;
   return (
     <Card title="Scored against the answer key">
       <p className="mt-2 text-3xl font-semibold tabular-nums">
         {identified} <span className="text-lg font-normal text-muted">of {injected} faults spotted</span>
       </p>
       <p className="mt-2 text-sm text-muted">
-        We planted these faults, so we know the right answers. This counts mismatches spotted, not
-        causes explained. The newest may still be in progress.
+        We planted these faults, so we know the right answers. The newest may still be in progress.
       </p>
+      {causes && (
+        <dl className="mt-4 text-sm">
+          {(
+            [
+              ["Cause named correctly", causes.right],
+              ["Cause named wrongly", causes.wrong],
+              ["Said “unsure”", causes.unsure],
+            ] as const
+          ).map(([name, n]) => (
+            <div key={name} className="flex justify-between border-b border-rule py-2">
+              <dt>{name}</dt>
+              <dd className="tabular-nums">{n}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
       <p className="mt-2 text-sm text-muted">
         {closed_as_late} late {closed_as_late === 1 ? "payout was" : "payouts were"} flagged as
         missing, then closed when the money arrived.

@@ -25,6 +25,13 @@ When deployed, also add a webhook to `/api/stripe/webhook` for `charge.succeeded
 
     cd backend && .venv/bin/python -m pytest
 
+## Retrain the cause ranker
+
+Needed only when the simulator's faults or rates change; a test fails if the model is out of date.
+
+    cd backend && .venv/bin/pip install -r requirements-train.txt
+    .venv/bin/python -m training.train_ranker
+
 ## Where things are
 
 | Path | What it does |
@@ -32,6 +39,8 @@ When deployed, also add a webhook to `/api/stripe/webhook` for `charge.succeeded
 | `backend/app/matching.py` | Decides whether the three records agree |
 | `backend/app/stream.py` | Ordered event stream, exactly-once effects, ledger postings |
 | `backend/app/faults.py` | The nine causes, and the mismatch each one shows up as |
+| `backend/app/ranker.py` | Ranks the possible causes, or says it is unsure |
+| `backend/training/` | Trains that model and measures it on unseen cases |
 | `backend/app/simulator.py` | Plays the shop, processor and bank, faults included |
 | `backend/app/stripe_processor.py` | Charges some orders through Stripe's test mode |
 | `backend/app/schema.sql` | Tables, plus the database rules that protect the ledger |

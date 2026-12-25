@@ -1,0 +1,204 @@
+{
+ "symptoms": {
+  "duplicate_charge": {
+   "clues": [
+    "same_checkout",
+    "different_checkouts"
+   ],
+   "causes": [
+    "charge_retried",
+    "second_purchase"
+   ],
+   "weights": [
+    [
+     4.8328,
+     -4.6692
+    ],
+    [
+     -4.8328,
+     4.6692
+    ]
+   ],
+   "bias": [
+    0.0091,
+    -0.0091
+   ]
+  },
+  "missing_settlement": {
+   "clues": [
+    "payout_sent",
+    "payout_held",
+    "same_amount_credit",
+    "similar_reference",
+    "waited_longer"
+   ],
+   "causes": [
+    "payout_held",
+    "payout_late",
+    "payout_lost",
+    "payout_misdirected"
+   ],
+   "weights": [
+    [
+     -5.711,
+     5.4418,
+     0.4289,
+     -0.0398,
+     4.0965
+    ],
+    [
+     -10.4201,
+     0.6268,
+     0.2494,
+     -0.212,
+     -12.2365
+    ],
+    [
+     4.7464,
+     -4.343,
+     -0.2455,
+     -5.2527,
+     4.0911
+    ],
+    [
+     11.3847,
+     -1.7256,
+     -0.4329,
+     5.5045,
+     4.0488
+    ]
+   ],
+   "bias": [
+    1.073,
+    4.5322,
+    1.1481,
+    -6.7533
+   ]
+  },
+  "settlement_mismatch": {
+   "clues": [
+    "refund_recorded",
+    "sent_equals_received",
+    "sent_more_than_received",
+    "gap_up_to_5_dollars"
+   ],
+   "causes": [
+    "bank_fee",
+    "unreported_refund"
+   ],
+   "weights": [
+    [
+     -1.3717,
+     -5.7081,
+     1.5609,
+     2.5937
+    ],
+    [
+     1.3717,
+     5.7081,
+     -1.5609,
+     -2.5937
+    ]
+   ],
+   "bias": [
+    0.9369,
+    -0.9369
+   ]
+  },
+  "wrong_fee": {
+   "clues": [
+    "domestic_card",
+    "foreign_card",
+    "is_foreign_card_fee"
+   ],
+   "causes": [
+    "fee_overcharged",
+    "foreign_card"
+   ],
+   "weights": [
+    [
+     4.4766,
+     -2.5642,
+     -6.4591
+    ],
+    [
+     -4.4766,
+     2.5642,
+     6.4591
+    ]
+   ],
+   "bias": [
+    3.7018,
+    -3.7018
+   ]
+  }
+ },
+ "evaluation": {
+  "duplicate_charge": {
+   "always_guess_commonest": 0.508,
+   "cases": 10000,
+   "top_cause_right": 0.895,
+   "answered": 0.797,
+   "right_when_answered": 1.0,
+   "calibration_error": 0.0045
+  },
+  "missing_settlement": {
+   "always_guess_commonest": 0.339,
+   "cases": 10000,
+   "top_cause_right": 0.897,
+   "answered": 0.934,
+   "right_when_answered": 0.922,
+   "calibration_error": 0.0087
+  },
+  "settlement_mismatch": {
+   "always_guess_commonest": 0.508,
+   "cases": 10000,
+   "top_cause_right": 1.0,
+   "answered": 1.0,
+   "right_when_answered": 1.0,
+   "calibration_error": 0.0
+  },
+  "wrong_fee": {
+   "always_guess_commonest": 0.502,
+   "cases": 10000,
+   "top_cause_right": 1.0,
+   "answered": 1.0,
+   "right_when_answered": 1.0,
+   "calibration_error": 0.0
+  },
+  "overall": {
+   "cases": 40000,
+   "top_cause_right": 0.948,
+   "answered": 0.933,
+   "right_when_answered": 0.98,
+   "calibration_error": 0.0035,
+   "calibration": [
+    {
+     "said": 0.508,
+     "was_right": 0.496,
+     "cases": 2684
+    },
+    {
+     "said": 0.647,
+     "was_right": 0.571,
+     "cases": 7
+    },
+    {
+     "said": 0.787,
+     "was_right": 0.813,
+     "cases": 2654
+    },
+    {
+     "said": 0.817,
+     "was_right": 0.744,
+     "cases": 43
+    },
+    {
+     "said": 0.994,
+     "was_right": 0.993,
+     "cases": 34612
+    }
+   ]
+  }
+ }
+}

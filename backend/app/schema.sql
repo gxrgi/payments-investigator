@@ -77,6 +77,8 @@ CREATE TABLE IF NOT EXISTS records (
 );
 CREATE INDEX IF NOT EXISTS records_reference ON records (reference);
 CREATE INDEX IF NOT EXISTS records_amount ON records (type, amount_cents);
+-- The order a stray bank credit turned out to belong to.
+ALTER TABLE records ADD COLUMN IF NOT EXISTS claimed_by TEXT;
 
 CREATE TABLE IF NOT EXISTS exceptions (
     order_id    TEXT PRIMARY KEY REFERENCES payments(order_id),
@@ -114,7 +116,38 @@ CREATE TABLE IF NOT EXISTS stripe_orders (
 );
 CREATE INDEX IF NOT EXISTS stripe_open ON stripe_orders (created_at) WHERE captured_at IS NULL;
 
--- Answer key used only for scoring. The consumer and matcher never read it.
+-- What the AI investigator did, what it concluded and what a person decided. Kept when old
+-- demo data is cleared, so there is always something to show.
+CREATE TABLE IF NOT EXISTS investigations (
+    order_id     TEXT PRIMARY KEY,
+    symptom      TEXT NOT NULL,
+    mismatch     JSONB NOT NULL,
+    impact_cents BIGINT NOT NULL,
+    status       TEXT NOT NULL CHECK (status IN ('queued','running','done','failed')),
+    model        TEXT,
+    steps        JSONB NOT NULL DEFAULT '[]',
+    finding      JSONB,
+    fix          JSONB,
+    error        TEXT,
+    decision     TEXT CHECK (decision IN ('approved','rejected')),
+    actual_cause TEXT,                         -- filled in after the answer is saved
+    requested_at TIMESTAMPTZ NOT NULL,
+    started_at   TIMESTAMPTZ,
+    finished_at  TIMESTAMPTZ,
+    decided_at   TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS investigations_recent ON investigations (requested_at DESC);
+
+-- Every request to the AI. The daily limit is counted from here, so never clear it.
+CREATE TABLE IF NOT EXISTS ai_requests (
+    id       BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    at       TIMESTAMPTZ NOT NULL,
+    order_id TEXT NOT NULL,
+    tokens   INT NOT NULL                      -- the most it could use, until we know
+);
+CREATE INDEX IF NOT EXISTS ai_requests_at ON ai_requests (at);
+
+-- Answer key used only for scoring. The consumer, the matcher and the AI never read it.
 CREATE TABLE IF NOT EXISTS injected_faults (
     order_id    TEXT PRIMARY KEY,
     kind        TEXT NOT NULL,
@@ -124,3 +157,11 @@ CREATE TABLE IF NOT EXISTS injected_faults (
 -- "kind" is the true cause; "symptom" is the mismatch it should show up as.
 ALTER TABLE injected_faults ADD COLUMN IF NOT EXISTS symptom TEXT;
 ALTER TABLE injected_faults ADD COLUMN IF NOT EXISTS clue_hidden BOOLEAN NOT NULL DEFAULT false;
+
+-- The right answer for each mismatch, used only for scoring. A missing payout we did not
+-- plant was only late, which is certain once its case has closed.
+CREATE OR REPLACE VIEW true_causes AS
+SELECT e.order_id,
+       COALESCE(f.kind, CASE WHEN e.kind = 'missing_settlement' AND e.resolved_at IS NOT NULL
+                             THEN 'payout_late' END) AS cause
+FROM exceptions e LEFT JOIN injected_faults f USING (order_id);

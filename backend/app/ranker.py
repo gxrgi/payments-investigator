@@ -24,6 +24,11 @@ MODEL = json.loads(MODEL_PATH.read_text()) if MODEL_PATH.exists() else {"symptom
 ANSWER_FROM = 0.75
 
 
+def looks_like(order_id: str, reference: str) -> bool:
+    """Is this reference probably a mistyped version of the order's?"""
+    return SequenceMatcher(None, order_id, reference).ratio() > 0.85
+
+
 def clues(symptom: str, order_id: str, captures: list[dict], settlements: list[dict],
           records: list[dict], credits: list[dict],
           waited_longer: bool = False) -> dict[str, float]:
@@ -49,9 +54,7 @@ def clues(symptom: str, order_id: str, captures: list[dict], settlements: list[d
         return {"payout_sent": PAYOUT_SENT in types,
                 "payout_held": PAYOUT_HELD in types,
                 "same_amount_credit": bool(credits),
-                "similar_reference": any(
-                    SequenceMatcher(None, order_id, c["reference"]).ratio() > 0.85
-                    for c in credits),
+                "similar_reference": any(looks_like(order_id, c["reference"]) for c in credits),
                 "waited_longer": waited_longer}
 
     if symptom == SETTLEMENT_MISMATCH:

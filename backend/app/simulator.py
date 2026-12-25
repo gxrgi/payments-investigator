@@ -125,6 +125,19 @@ async def _schedule(conn: AsyncConnection, now: datetime,
              for after, type_, order_id, data in timeline])
 
 
+async def processor_sends_payout(conn: AsyncConnection, now: datetime, order_id: str) -> None:
+    """The processor's answer when we ask about a missing payout: the money, soon after."""
+    cur = await conn.execute(
+        "SELECT 1 FROM scheduled_events WHERE order_id = %s AND type = %s", (order_id, SETTLED))
+    if await cur.fetchone():
+        return  # The first payout is still on its way, and sending another would pay twice.
+    cur = await conn.execute("SELECT captures FROM payments WHERE order_id = %s", (order_id,))
+    charge = (await cur.fetchone())["captures"][0]
+    payout = {"amount_cents": charge["amount_cents"] - charge["fee_cents"], "ref": new_ref("po")}
+    await _schedule(conn, now, [(2.0, PAYOUT_SENT, order_id, payout),
+                                (2.5, SETTLED, order_id, payout)])
+
+
 def hide_clue() -> bool:
     return random.random() < config.HIDDEN_CLUE_RATE
 

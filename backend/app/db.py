@@ -21,6 +21,7 @@ async def migrate(conn: AsyncConnection) -> None:
 
 
 async def clear_demo_data(conn: AsyncConnection) -> None:
+    # Keeps past investigations, and the AI requests that the daily limit is counted from.
     await conn.execute(
         """TRUNCATE events, consumer_offsets, journal_entries, postings, payments,
                     exceptions, records, scheduled_events, injected_faults, stripe_orders""")

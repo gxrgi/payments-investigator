@@ -33,6 +33,7 @@ def run(url):
                     url, row_factory=dict_row, autocommit=True) as conn:
                 await db.migrate(conn)
                 await db.clear_demo_data(conn)
+                await conn.execute("TRUNCATE investigations, ai_requests")
                 return await scenario(conn)
         return asyncio.run(go())
     return _run

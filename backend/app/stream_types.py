@@ -10,3 +10,6 @@ PAYOUT_SENT = "processor.payout_sent"
 PAYOUT_HELD = "processor.payout_held"
 UNMATCHED_CREDIT = "bank.unmatched_credit"
 RECORDS = (REFUNDED, PAYOUT_SENT, PAYOUT_HELD, UNMATCHED_CREDIT)
+
+# A person approved a fix.
+FIX_APPROVED = "review.fix_approved"

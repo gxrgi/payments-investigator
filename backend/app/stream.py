@@ -6,13 +6,14 @@ from psycopg.types.json import Jsonb
 
 from . import config, ranker
 from .matching import MISSING_SETTLEMENT, Payment, evaluate
-from .stream_types import (CAPTURED, ORDER_PLACED, PAYOUT_HELD, PAYOUT_SENT, RECORDS, REFUNDED,
-                           SETTLED, UNMATCHED_CREDIT)
+from .stream_types import (CAPTURED, FIX_APPROVED, ORDER_PLACED, PAYOUT_HELD, PAYOUT_SENT, RECORDS,
+                           REFUNDED, SETTLED, UNMATCHED_CREDIT)
 
 __all__ = ["CAPTURED", "ORDER_PLACED", "PAYOUT_HELD", "PAYOUT_SENT", "RECORDS", "REFUNDED",
            "SETTLED", "UNMATCHED_CREDIT", "check_deadlines", "consume", "publish", "reconcile"]
 
 CONSUMER = "reconciler"
+ARRIVED_LATE = "Payout arrived late"
 _PUBLISH_LOCK = 7301
 
 
@@ -47,6 +48,9 @@ async def consume(conn: AsyncConnection, now: datetime, limit: int = 200) -> int
         for event in events:
             if event["type"] in RECORDS:
                 await _keep_record(conn, event)
+                continue
+            if event["type"] == FIX_APPROVED:
+                await _apply_fix(conn, event, now)
                 continue
             await _apply(conn, event)
             # Judge at the time the event happened. After a pause, a payout may still be
@@ -109,6 +113,23 @@ async def _apply(conn: AsyncConnection, event: dict) -> None:
         raise ValueError(f"unknown event type {event['type']}")
 
 
+async def _apply_fix(conn: AsyncConnection, event: dict, now: datetime) -> None:
+    order_id, fix = event["order_id"], event["payload"]
+    if fix["lines"]:
+        await _post(conn, event, fix["done"], fix["lines"])
+    # When we only asked the processor, the case stays open until the payout arrives.
+    await conn.execute(
+        """UPDATE exceptions SET resolution = %s, resolved_at = %s
+           WHERE order_id = %s AND resolved_at IS NULL""",
+        (fix["done"], None if fix["ask_processor"] else now, order_id))
+    if fix["credit"]:
+        # The stray credit was this order's payout, so now all three parties agree.
+        await conn.execute(
+            """UPDATE payments SET settlements = settlements || r.detail FROM records r
+               WHERE payments.order_id = %s AND r.event_id = %s""", (order_id, fix["credit"]))
+        await reconcile(conn, order_id, event["occurred_at"], now)
+
+
 async def _post(conn: AsyncConnection, event: dict, description: str,
                 lines: dict[str, int]) -> None:
     cur = await conn.execute(
@@ -140,13 +161,18 @@ async def reconcile(conn: AsyncConnection, order_id: str, judged_at: datetime,
                VALUES (%s, %s, %s, %s, %s, %s)
                ON CONFLICT (order_id) DO UPDATE SET kind = EXCLUDED.kind,
                    impact_cents = EXCLUDED.impact_cents, evidence = EXCLUDED.evidence,
-                   ranking = EXCLUDED.ranking""",
+                   ranking = EXCLUDED.ranking,
+                   -- A closed case that goes wrong in a new way opens again.
+                   resolved_at = CASE WHEN exceptions.kind = EXCLUDED.kind
+                                      THEN exceptions.resolved_at END,
+                   resolution = CASE WHEN exceptions.kind = EXCLUDED.kind
+                                     THEN exceptions.resolution END""",
             (order_id, verdict.kind, verdict.impact_cents, Jsonb(verdict.evidence), now,
              Jsonb(ranking) if ranking else None))
     elif verdict.status == "matched":
         await conn.execute(
-            """UPDATE exceptions SET resolved_at = %s, resolution = 'Payout arrived late'
-               WHERE order_id = %s AND resolved_at IS NULL""", (now, order_id))
+            """UPDATE exceptions SET resolved_at = %s, resolution = COALESCE(resolution, %s)
+               WHERE order_id = %s AND resolved_at IS NULL""", (now, ARRIVED_LATE, order_id))
 
 
 async def check_deadlines(conn: AsyncConnection, now: datetime) -> int:

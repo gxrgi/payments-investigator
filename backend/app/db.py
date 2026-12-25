@@ -23,4 +23,4 @@ async def migrate(conn: AsyncConnection) -> None:
 async def clear_demo_data(conn: AsyncConnection) -> None:
     await conn.execute(
         """TRUNCATE events, consumer_offsets, journal_entries, postings, payments,
-                    exceptions, scheduled_events, injected_faults, stripe_orders""")
+                    exceptions, records, scheduled_events, injected_faults, stripe_orders""")

@@ -65,6 +65,19 @@ ALTER TABLE payments ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'simu
 CREATE INDEX IF NOT EXISTS payments_pending ON payments (settle_by) WHERE status = 'pending';
 CREATE INDEX IF NOT EXISTS payments_recent ON payments (first_seen_at DESC);
 
+-- Other things the processor and bank wrote down. "reference" is whatever they wrote,
+-- which may be mistyped or belong to no order at all.
+CREATE TABLE IF NOT EXISTS records (
+    event_id     TEXT PRIMARY KEY,
+    type         TEXT NOT NULL,
+    reference    TEXT NOT NULL,
+    amount_cents BIGINT,
+    detail       JSONB NOT NULL,
+    occurred_at  TIMESTAMPTZ NOT NULL
+);
+CREATE INDEX IF NOT EXISTS records_reference ON records (reference);
+CREATE INDEX IF NOT EXISTS records_amount ON records (type, amount_cents);
+
 CREATE TABLE IF NOT EXISTS exceptions (
     order_id    TEXT PRIMARY KEY REFERENCES payments(order_id),
     kind        TEXT NOT NULL,
@@ -104,3 +117,6 @@ CREATE TABLE IF NOT EXISTS injected_faults (
     by_visitor  BOOLEAN NOT NULL,
     injected_at TIMESTAMPTZ NOT NULL
 );
+-- "kind" is the true cause; "symptom" is the mismatch it should show up as.
+ALTER TABLE injected_faults ADD COLUMN IF NOT EXISTS symptom TEXT;
+ALTER TABLE injected_faults ADD COLUMN IF NOT EXISTS clue_hidden BOOLEAN NOT NULL DEFAULT false;

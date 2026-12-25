@@ -31,6 +31,7 @@ When deployed, also add a webhook to `/api/stripe/webhook` for `charge.succeeded
 | --- | --- |
 | `backend/app/matching.py` | Decides whether the three records agree |
 | `backend/app/stream.py` | Ordered event stream, exactly-once effects, ledger postings |
+| `backend/app/faults.py` | The nine causes, and the mismatch each one shows up as |
 | `backend/app/simulator.py` | Plays the shop, processor and bank, faults included |
 | `backend/app/stripe_processor.py` | Charges some orders through Stripe's test mode |
 | `backend/app/schema.sql` | Tables, plus the database rules that protect the ledger |

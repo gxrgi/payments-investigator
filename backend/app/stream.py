@@ -11,6 +11,14 @@ ORDER_PLACED = "shop.order_placed"
 CAPTURED = "processor.captured"
 SETTLED = "bank.settled"
 
+# Each party's other records. The matching engine ignores them; they are what an
+# investigation looks through.
+REFUNDED = "processor.refunded"
+PAYOUT_SENT = "processor.payout_sent"
+PAYOUT_HELD = "processor.payout_held"
+UNMATCHED_CREDIT = "bank.unmatched_credit"
+RECORDS = (REFUNDED, PAYOUT_SENT, PAYOUT_HELD, UNMATCHED_CREDIT)
+
 CONSUMER = "reconciler"
 _PUBLISH_LOCK = 7301
 
@@ -44,6 +52,9 @@ async def consume(conn: AsyncConnection, now: datetime, limit: int = 200) -> int
             "SELECT * FROM events WHERE seq > %s ORDER BY seq LIMIT %s", (last_seq, limit))
         events = await cur.fetchall()
         for event in events:
+            if event["type"] in RECORDS:
+                await _keep_record(conn, event)
+                continue
             await _apply(conn, event)
             # Judge at the time the event happened. After a pause, a payout may still be
             # queued behind this event, so today's clock would wrongly call it missing.
@@ -53,6 +64,19 @@ async def consume(conn: AsyncConnection, now: datetime, limit: int = 200) -> int
                 "UPDATE consumer_offsets SET last_seq = %s WHERE consumer = %s",
                 (events[-1]["seq"], CONSUMER))
     return len(events)
+
+
+async def _keep_record(conn: AsyncConnection, event: dict) -> None:
+    await conn.execute(
+        """INSERT INTO records (event_id, type, reference, amount_cents, detail, occurred_at)
+           VALUES (%s, %s, %s, %s, %s, %s)""",
+        (event["event_id"], event["type"], event["order_id"],
+         event["payload"].get("amount_cents"), Jsonb(event["payload"]), event["occurred_at"]))
+    if event["type"] == UNMATCHED_CREDIT:
+        # The money is in our account, so the books must show it before we know why.
+        amount = event["payload"]["amount_cents"]
+        await _post(conn, event, "Bank credit with unknown reference",
+                    {"bank_cash": amount, "suspense": -amount})
 
 
 async def _apply(conn: AsyncConnection, event: dict) -> None:

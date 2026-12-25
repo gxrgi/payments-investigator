@@ -14,6 +14,11 @@ TICK_SECONDS = 0.5
 PAYMENTS_PER_SECOND = 1.2
 BACKGROUND_FAULT_RATE = 0.03
 LATE_SETTLEMENT_RATE = 0.02
+RELEASED_HOLD_RATE = 0.03
+UNRELATED_CREDITS_PER_SECOND = 0.02
+# How often the record that would settle a fault's cause is missing. Then the honest
+# answer is "unsure".
+HIDDEN_CLUE_RATE = 0.2
 
 # Real payouts take days. The demo squeezes that into seconds.
 SETTLEMENT_WINDOW = timedelta(seconds=8)

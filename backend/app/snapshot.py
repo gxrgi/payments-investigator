@@ -28,7 +28,7 @@ async def build(conn: AsyncConnection) -> dict:
                FROM payments ORDER BY first_seen_at DESC LIMIT 14""")
         score = (await rows(
             """SELECT count(*) AS injected,
-                      count(e.order_id) FILTER (WHERE e.kind = f.kind) AS identified
+                      count(e.order_id) FILTER (WHERE e.kind = COALESCE(f.symptom, f.kind)) AS identified
                FROM injected_faults f LEFT JOIN exceptions e USING (order_id)"""))[0]
         late = (await rows(
             "SELECT count(*) AS n FROM exceptions WHERE resolved_at IS NOT NULL"))[0]["n"]

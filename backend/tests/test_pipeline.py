@@ -8,7 +8,7 @@ import psycopg
 import pytest
 from psycopg.rows import dict_row
 
-from app import db, simulator, snapshot, stream
+from app import db, faults, simulator, snapshot, stream
 
 T0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
 SEC = lambda s: T0 + timedelta(seconds=s)  # noqa: E731
@@ -106,17 +106,19 @@ def test_missing_payout_is_flagged_then_closes_if_it_arrives(run):
     assert closed["resolution"] == "Payout arrived late"
 
 
-@pytest.mark.parametrize("fault", simulator.FAULTS)
-def test_every_injected_fault_is_identified_and_books_balance(run, fault):
+@pytest.mark.parametrize("clue_hidden", [False, True])
+@pytest.mark.parametrize("cause", faults.CAUSES)
+def test_every_cause_shows_its_symptom_and_books_balance(run, cause, clue_hidden):
     async def scenario(conn):
-        order_id = await simulator.create_payment(conn, T0, fault)
+        order_id = await simulator.create_payment(conn, T0, cause, clue_hidden=clue_hidden)
         for s in range(0, 20):
             await simulator.emit_due(conn, SEC(s))
             await stream.consume(conn, SEC(s))
             await stream.check_deadlines(conn, SEC(s))
         return order_id, await snapshot.build(conn)
     order_id, snap = run(scenario)
-    assert [(e["order_id"], e["kind"]) for e in snap["exceptions"]] == [(order_id, fault)]
+    assert [(e["order_id"], e["kind"]) for e in snap["exceptions"]] == [
+        (order_id, faults.SYMPTOM_OF[cause])]
     assert snap["score"]["identified"] == 1
     assert snap["ledger_sum_cents"] == 0
 

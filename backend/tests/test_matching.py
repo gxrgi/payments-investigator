@@ -33,6 +33,7 @@ def test_fee_rounds_half_up_in_whole_cents(amount):
     (payment(payouts=()), LATER + timedelta(seconds=1), "exception", "missing_settlement", 9_680),
     (payment(fees=(320, 320)), NOW, "exception", "duplicate_charge", 10_000),
     (payment(fees=(500,), payouts=(9_500,)), NOW, "exception", "wrong_fee", 180),
+    (payment(order=9_000), NOW, "exception", "wrong_amount", 1_000),
     (payment(payouts=(9_000,)), NOW, "exception", "settlement_mismatch", 680),
 ])
 def test_verdicts(p, now, status, kind, impact):

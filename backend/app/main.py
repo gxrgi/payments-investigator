@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import random
 import time
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager
@@ -12,7 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from . import config, db, simulator, snapshot, stream, stripe_processor
+from . import config, db, faults, simulator, snapshot, stream, stripe_processor
 
 log = logging.getLogger("payments")
 
@@ -180,7 +181,7 @@ async def stripe_webhook(request: Request) -> dict:
 
 
 class FaultRequest(BaseModel):
-    kind: Literal["duplicate_charge", "missing_settlement", "wrong_fee"]
+    kind: Literal["duplicate_charge", "missing_settlement", "wrong_fee", "surprise"]
 
 
 @app.post("/api/faults", status_code=201)
@@ -192,7 +193,11 @@ async def break_something(body: FaultRequest, request: Request) -> dict:
     if not (limits.allow(f"visitor:{visitor}", config.FAULTS_PER_MINUTE_PER_VISITOR)
             and limits.allow("total", config.FAULTS_PER_MINUTE_TOTAL)):
         raise HTTPException(429, "That's a lot of broken payments. Try again in a minute.")
+    surprise = body.kind == "surprise"
+    cause = random.choice(faults.CAUSES) if surprise else faults.BUTTONS[body.kind]
     async with request.app.state.pool.connection() as conn:
         order_id = await simulator.create_payment(
-            conn, datetime.now(timezone.utc), body.kind, by_visitor=True)
+            conn, datetime.now(timezone.utc), cause, by_visitor=True,
+            clue_hidden=surprise and simulator.hide_clue())
+    # Never say which cause was picked: finding it is the point.
     return {"order_id": order_id}

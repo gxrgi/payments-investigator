@@ -30,13 +30,28 @@ const FAULTS: { kind: Fault; label: string; story: string; waiting: string }[] =
     story: "The bank never receives the money.",
     waiting: "No error will arrive. The system has to notice the silence, about 9 seconds.",
   },
+  {
+    kind: "surprise",
+    label: "Surprise me",
+    story: "A random fault, cause kept secret.",
+    waiting: "Something will go wrong with it. Watch for the mismatch.",
+  },
 ];
 
 const KIND_NAMES: Record<Exception["kind"], string> = {
   duplicate_charge: "Charged twice",
   wrong_fee: "Wrong fee",
   missing_settlement: "Missing payout",
+  wrong_amount: "Wrong amount charged",
   settlement_mismatch: "Payout amount is off",
+};
+
+// One mismatch can have several causes, and the three records alone cannot tell them apart.
+const POSSIBLE_CAUSES: Partial<Record<Exception["kind"], string>> = {
+  duplicate_charge: "the charge was retried by mistake, or the customer really bought twice",
+  wrong_fee: "the processor overcharged, or a foreign card has a higher agreed fee",
+  missing_settlement: "it got lost, was held for review, or arrived under a mistyped reference",
+  settlement_mismatch: "a refund nobody told the shop about, or the bank kept a fee",
 };
 
 // Credits are stored as negatives, so accounts that normally hold credits are flipped.
@@ -129,7 +144,7 @@ function BreakSomething({
   return (
     <section className="mt-8 rounded-lg border border-rule bg-card p-5 sm:p-6">
       <h2 className="text-lg font-semibold">Break something</h2>
-      <div className="mt-4 grid gap-3 sm:grid-cols-3">
+      <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         {FAULTS.map((f) => (
           <button
             key={f.kind}
@@ -152,6 +167,7 @@ function BreakSomething({
               <span className="font-mono text-sm">{experiment.orderId}</span>
             </p>
             <Evidence lines={experiment.found.evidence} />
+            <PossibleCauses kind={experiment.found.kind} />
           </div>
         ) : experiment ? (
           <p className="text-muted">
@@ -239,7 +255,12 @@ function Exceptions({ snapshot }: { snapshot: Snapshot }) {
                 <span className="text-sm tabular-nums">{usd(e.impact_cents)}</span>
               </div>
               <p className="font-mono text-xs text-muted">{e.order_id}</p>
-              {!e.resolved_at && <Evidence lines={e.evidence} />}
+              {!e.resolved_at && (
+                <>
+                  <Evidence lines={e.evidence} />
+                  <PossibleCauses kind={e.kind} />
+                </>
+              )}
             </li>
           ))}
         </ul>
@@ -256,6 +277,11 @@ function Evidence({ lines }: { lines: string[] }) {
       ))}
     </ul>
   );
+}
+
+function PossibleCauses({ kind }: { kind: Exception["kind"] }) {
+  const causes = POSSIBLE_CAUSES[kind];
+  return causes ? <p className="mt-1 text-sm text-muted">Possible causes: {causes}.</p> : null;
 }
 
 function Ledger({ snapshot }: { snapshot: Snapshot }) {
@@ -285,10 +311,11 @@ function Score({ snapshot }: { snapshot: Snapshot }) {
   return (
     <Card title="Scored against the answer key">
       <p className="mt-2 text-3xl font-semibold tabular-nums">
-        {identified} <span className="text-lg font-normal text-muted">of {injected} faults named</span>
+        {identified} <span className="text-lg font-normal text-muted">of {injected} faults spotted</span>
       </p>
       <p className="mt-2 text-sm text-muted">
-        We planted these faults, so we know the right answers. The newest may still be in progress.
+        We planted these faults, so we know the right answers. This counts mismatches spotted, not
+        causes explained. The newest may still be in progress.
       </p>
       <p className="mt-2 text-sm text-muted">
         {closed_as_late} late {closed_as_late === 1 ? "payout was" : "payouts were"} flagged as

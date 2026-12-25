@@ -2,11 +2,17 @@ import { useCallback, useEffect, useState } from "react";
 
 const API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
-export type Fault = "duplicate_charge" | "missing_settlement" | "wrong_fee";
+type Symptom =
+  | "duplicate_charge"
+  | "missing_settlement"
+  | "wrong_fee"
+  | "wrong_amount"
+  | "settlement_mismatch";
+export type Fault = "duplicate_charge" | "missing_settlement" | "wrong_fee" | "surprise";
 
 export type Exception = {
   order_id: string;
-  kind: Fault | "settlement_mismatch";
+  kind: Symptom;
   impact_cents: number;
   evidence: string[];
   opened_at: string;

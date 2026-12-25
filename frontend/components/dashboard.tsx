@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import {
+  investigate,
   usd,
   useLivePayments,
   type Exception,
@@ -10,6 +11,8 @@ import {
   type Payment,
   type Snapshot,
 } from "@/lib/api";
+import { AskAi, Case, Investigations, type Ask } from "@/components/investigations";
+import { Card, CAUSE_NAMES, KIND_NAMES, RightAnswer, useAction } from "@/components/ui";
 
 const FAULTS: { kind: Fault; label: string; story: string; waiting: string }[] = [
   {
@@ -38,27 +41,6 @@ const FAULTS: { kind: Fault; label: string; story: string; waiting: string }[] =
   },
 ];
 
-const KIND_NAMES: Record<Exception["kind"], string> = {
-  duplicate_charge: "Charged twice",
-  wrong_fee: "Wrong fee",
-  missing_settlement: "Missing payout",
-  wrong_amount: "Wrong amount charged",
-  settlement_mismatch: "Payout amount is off",
-};
-
-const CAUSE_NAMES: Record<string, string> = {
-  charge_retried: "Charge retried by mistake",
-  second_purchase: "Customer really bought twice",
-  fee_overcharged: "Processor overcharged",
-  foreign_card: "Higher agreed fee for a foreign card",
-  payout_lost: "Payout lost on the way",
-  payout_misdirected: "Payout sent under a mistyped reference",
-  payout_held: "Payout held for review",
-  payout_late: "Payout is only running late",
-  unreported_refund: "Refund the shop was not told about",
-  bank_fee: "Bank kept a fee",
-};
-
 // Credits are stored as negatives, so accounts that normally hold credits are flipped.
 const ACCOUNTS: Record<string, { name: string; sign: 1 | -1 }> = {
   bank_cash: { name: "In the bank", sign: 1 },
@@ -70,6 +52,12 @@ const ACCOUNTS: Record<string, { name: string; sign: 1 | -1 }> = {
 
 export function Dashboard() {
   const { snapshot, connected, experiment, breakPayment } = useLivePayments();
+  const [asked, setAsked] = useState<string | null>(null);
+
+  async function ask(orderId: string) {
+    await investigate(orderId);
+    setAsked(orderId);
+  }
 
   return (
     <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6 sm:py-12">
@@ -80,7 +68,7 @@ export function Dashboard() {
           </h1>
           <p className="mt-3 text-lg text-muted">
             The shop, the processor and the bank each keep a record of every payment. This system
-            checks that all three agree. Break one and watch.
+            checks that all three agree, and finds out why when they don&apos;t. Break one and watch.
           </p>
         </div>
         <p role="status" className="flex items-center gap-2 text-sm text-muted">
@@ -97,11 +85,21 @@ export function Dashboard() {
           <BreakSomething
             experiment={experiment}
             onBreak={breakPayment}
-            answerFrom={snapshot.answer_from}
+            snapshot={snapshot}
+            asked={asked}
+            onAsk={ask}
           />
           <div className="mt-6 grid items-start gap-6 lg:grid-cols-[3fr_2fr]">
             <Payments snapshot={snapshot} highlight={experiment?.orderId} />
-            <Exceptions snapshot={snapshot} />
+            <Exceptions snapshot={snapshot} onAsk={ask} />
+          </div>
+          <div className="mt-6 empty:hidden">
+            <Investigations
+              snapshot={snapshot}
+              except={experiment?.investigation?.order_id}
+              asked={asked}
+              onAsk={ask}
+            />
           </div>
           <div className="mt-6 grid items-start gap-6 lg:grid-cols-[3fr_2fr]">
             <Ledger snapshot={snapshot} />
@@ -131,26 +129,18 @@ export function Dashboard() {
 function BreakSomething({
   experiment,
   onBreak,
-  answerFrom,
+  snapshot,
+  asked,
+  onAsk,
 }: {
   experiment: Experiment | null;
   onBreak: (kind: Fault) => Promise<void>;
-  answerFrom?: number;
+  snapshot: Snapshot;
+  asked: string | null;
+  onAsk: Ask;
 }) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  async function run(kind: Fault) {
-    setBusy(true);
-    setError(null);
-    try {
-      await onBreak(kind);
-    } catch (e) {
-      setError(e instanceof TypeError ? "Could not reach the server. Try again." : String((e as Error).message));
-    } finally {
-      setBusy(false);
-    }
-  }
+  const { busy, error, run } = useAction();
+  const fixed = Boolean(experiment?.found?.resolved_at);
 
   return (
     <section className="mt-8 rounded-lg border border-rule bg-card p-5 sm:p-6">
@@ -159,7 +149,7 @@ function BreakSomething({
         {FAULTS.map((f) => (
           <button
             key={f.kind}
-            onClick={() => run(f.kind)}
+            onClick={() => run(() => onBreak(f.kind))}
             disabled={busy}
             className="cursor-pointer rounded-md border border-ink bg-ink px-4 py-3 text-left text-paper transition-opacity hover:opacity-85 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-good disabled:opacity-50"
           >
@@ -172,13 +162,31 @@ function BreakSomething({
         {error ? (
           <p className="text-bad">{error}</p>
         ) : experiment?.found ? (
-          <div className="rounded-md bg-bad-soft p-4">
-            <p className="font-medium text-bad">
-              Caught: {KIND_NAMES[experiment.found.kind].toLowerCase()} on{" "}
+          <div className={`rounded-md border p-4 ${fixed ? "border-good" : "border-bad-soft bg-bad-soft"}`}>
+            <p className={`font-medium ${fixed ? "text-good" : "text-bad"}`}>
+              {fixed ? "Fixed" : "Caught"}: {KIND_NAMES[experiment.found.kind].toLowerCase()} on{" "}
               <span className="font-mono text-sm">{experiment.orderId}</span>
             </p>
             <Evidence lines={experiment.found.evidence} />
-            <Causes found={experiment.found} answerFrom={answerFrom} />
+            <Causes found={experiment.found} answerFrom={snapshot.answer_from} />
+            {experiment.investigation ? (
+              <div className="mt-4 rounded-md border border-rule bg-card p-4">
+                <h3 className="font-semibold">AI investigator</h3>
+                <Case
+                  found={experiment.investigation}
+                  ai={snapshot.ai}
+                  onAsk={onAsk}
+                  focus={experiment.orderId === asked}
+                />
+              </div>
+            ) : snapshot.ai?.cases_left === 0 ? (
+              <p className="mt-3 text-sm text-muted">
+                The AI has reached its free limit for today. You can still read its latest cases
+                below.
+              </p>
+            ) : (
+              <AskAi orderId={experiment.orderId} ai={snapshot.ai} onAsk={onAsk} />
+            )}
           </div>
         ) : experiment ? (
           <p className="text-muted">
@@ -245,23 +253,25 @@ const times = (n: number, word: string) => (n === 0 ? "–" : n === 1 ? word : `
 
 function Result({ status }: { status: Payment["status"] }) {
   if (status === "matched") return <span className="text-good">✓ Agrees</span>;
+  if (status === "fixed") return <span className="text-good">✓ Fixed</span>;
   if (status === "exception") return <span className="font-medium text-bad">✕ Disagrees</span>;
   return <span className="text-muted">Waiting</span>;
 }
 
-function Exceptions({ snapshot }: { snapshot: Snapshot }) {
+function Exceptions({ snapshot, onAsk }: { snapshot: Snapshot; onAsk: Ask }) {
   const { open, exceptions } = snapshot;
+  const investigated = new Set(snapshot.investigations?.map((i) => i.order_id));
   return (
     <Card title="Mismatches" note={`${open.n} open, ${usd(open.impact_cents)} at stake`}>
       {exceptions.length === 0 ? (
         <p className="py-4 text-muted">None yet. Every payment so far agrees.</p>
       ) : (
         <ul>
-          {exceptions.slice(0, 5).map((e) => (
+          {exceptions.slice(0, 3).map((e) => (
             <li key={e.order_id} className="border-b border-rule py-3 last:border-0">
               <div className="flex items-baseline justify-between gap-3">
                 <span className={`font-medium ${e.resolved_at ? "text-good" : "text-bad"}`}>
-                  {e.resolved_at ? "Closed: payout arrived late" : KIND_NAMES[e.kind]}
+                  {e.resolved_at ? `Closed: ${lowerFirst(e.resolution ?? "")}` : KIND_NAMES[e.kind]}
                 </span>
                 <span className="text-sm tabular-nums">{usd(e.impact_cents)}</span>
               </div>
@@ -270,6 +280,9 @@ function Exceptions({ snapshot }: { snapshot: Snapshot }) {
                 <>
                   <Evidence lines={e.evidence} />
                   <Causes found={e} answerFrom={snapshot.answer_from} />
+                  {!investigated.has(e.order_id) && (
+                    <AskAi orderId={e.order_id} ai={snapshot.ai} onAsk={onAsk} />
+                  )}
                 </>
               )}
             </li>
@@ -279,6 +292,8 @@ function Exceptions({ snapshot }: { snapshot: Snapshot }) {
     </Card>
   );
 }
+
+const lowerFirst = (s: string) => s.charAt(0).toLowerCase() + s.slice(1);
 
 function Evidence({ lines }: { lines: string[] }) {
   return (
@@ -294,7 +309,6 @@ function Causes({ found, answerFrom = 0.75 }: { found: Exception; answerFrom?: n
   const { ranking, actual_cause } = found;
   if (!ranking?.length) return null;
   const sure = ranking[0].p >= answerFrom;
-  const right = ranking[0].cause === actual_cause;
   return (
     <div className="mt-3 text-sm">
       <p className="font-medium">
@@ -310,14 +324,7 @@ function Causes({ found, answerFrom = 0.75 }: { found: Exception; answerFrom?: n
             </li>
           ))}
       </ul>
-      {actual_cause && (
-        <p className="mt-1 text-muted">
-          Answer key: {CAUSE_NAMES[actual_cause]}.{" "}
-          {sure && (
-            <span className={right ? "text-good" : "text-bad"}>{right ? "✓ Right" : "✕ Wrong"}</span>
-          )}
-        </p>
-      )}
+      <RightAnswer cause={actual_cause} right={sure ? ranking[0].cause === actual_cause : undefined} />
     </div>
   );
 }
@@ -348,7 +355,11 @@ function Ledger({ snapshot }: { snapshot: Snapshot }) {
 }
 
 function Score({ snapshot }: { snapshot: Snapshot }) {
-  const { injected, identified, closed_as_late, causes } = snapshot.score;
+  const { injected, identified, closed_as_late, causes, ai_causes } = snapshot.score;
+  const tallies = [
+    { name: "Likely-cause model", tally: causes },
+    { name: "AI investigator", tally: ai_causes },
+  ].flatMap(({ name, tally }) => (tally ? [{ name, ...tally }] : []));
   return (
     <Card title="Scored against the answer key">
       <p className="mt-2 text-3xl font-semibold tabular-nums">
@@ -357,38 +368,38 @@ function Score({ snapshot }: { snapshot: Snapshot }) {
       <p className="mt-2 text-sm text-muted">
         We planted these faults, so we know the right answers. The newest may still be in progress.
       </p>
-      {causes && (
-        <dl className="mt-4 text-sm">
-          {(
-            [
-              ["Cause named correctly", causes.right],
-              ["Cause named wrongly", causes.wrong],
-              ["Said “unsure”", causes.unsure],
-            ] as const
-          ).map(([name, n]) => (
-            <div key={name} className="flex justify-between border-b border-rule py-2">
-              <dt>{name}</dt>
-              <dd className="tabular-nums">{n}</dd>
-            </div>
-          ))}
-        </dl>
+      {tallies.length > 0 && (
+        <table className="mt-4 w-full text-sm">
+          <thead>
+            <tr className="border-b border-rule text-muted">
+              <th scope="col" className="py-2 text-left font-normal">
+                Named the cause
+              </th>
+              {["Right", "Wrong", "Unsure"].map((h) => (
+                <th key={h} scope="col" className="py-2 pl-3 text-right font-normal">
+                  {h}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {tallies.map((t) => (
+              <tr key={t.name} className="border-b border-rule tabular-nums">
+                <th scope="row" className="py-2 text-left font-normal">
+                  {t.name}
+                </th>
+                <td className="pl-3 text-right">{t.right}</td>
+                <td className="pl-3 text-right">{t.wrong}</td>
+                <td className="pl-3 text-right">{t.unsure}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
       )}
       <p className="mt-2 text-sm text-muted">
         {closed_as_late} late {closed_as_late === 1 ? "payout was" : "payouts were"} flagged as
         missing, then closed when the money arrived.
       </p>
     </Card>
-  );
-}
-
-function Card({ title, note, children }: { title: string; note?: string; children: React.ReactNode }) {
-  return (
-    <section className="min-w-0 rounded-lg border border-rule bg-card p-5">
-      <div className="mb-2 flex flex-wrap items-baseline justify-between gap-x-3">
-        <h2 className="text-lg font-semibold">{title}</h2>
-        {note && <p className="text-sm tabular-nums text-muted">{note}</p>}
-      </div>
-      {children}
-    </section>
   );
 }

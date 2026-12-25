@@ -27,12 +27,32 @@ export type Payment = {
   order_cents: number | null;
   captures: number;
   settlements: number;
-  status: "pending" | "matched" | "exception";
+  status: "pending" | "matched" | "exception" | "fixed";
   source: "simulated" | "stripe";
 };
 
+export type Investigation = {
+  order_id: string;
+  symptom: Symptom;
+  impact_cents: number;
+  status: "queued" | "running" | "done" | "failed";
+  steps: string[];
+  finding: {
+    cause: string;
+    explanation: string;
+    evidence: { id: string; party: string; text: string }[];
+  } | null;
+  fix: { do: string; done: string; ask_processor: boolean } | null;
+  error: string | null;
+  decision: "approved" | "rejected" | null;
+  actual_cause: string | null;
+  open: boolean;
+};
+
+type Tally = { right: number; wrong: number; unsure: number };
+
+// The website can be newer than the server for a while, so what's new is optional.
 export type Snapshot = {
-  counts: Record<Payment["status"], number>;
   events: number;
   open: { n: number; impact_cents: number };
   ledger: { account: string; balance_cents: number }[];
@@ -41,15 +61,41 @@ export type Snapshot = {
   payments: Payment[];
   stripe: { n: number; captured: number };
   answer_from?: number;
+  investigations?: Investigation[];
+  ai?: { cases_left: number; model: string } | null;
   score: {
     injected: number;
     identified: number;
     closed_as_late: number;
-    causes?: { right: number; wrong: number; unsure: number };
+    causes?: Tally;
+    ai_causes?: Tally;
   };
 };
 
-export type Experiment = { orderId: string; kind: Fault; found: Exception | null };
+export type Experiment = {
+  orderId: string;
+  kind: Fault;
+  found?: Exception;
+  investigation?: Investigation;
+};
+
+async function post(path: string, data: object) {
+  const res = await fetch(`${API}${path}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(data),
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(typeof body.detail === "string" ? body.detail : "The server refused that.");
+  }
+  return body;
+}
+
+export const investigate = (orderId: string) => post("/api/investigations", { order_id: orderId });
+
+export const decide = (orderId: string, approve: boolean) =>
+  post(`/api/investigations/${orderId}/decision`, { approve });
 
 export function useLivePayments() {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
@@ -75,8 +121,12 @@ export function useLivePayments() {
         // Keep the last result even after newer cases push it off the list.
         setExperiment((x) => {
           if (!x) return x;
-          const found = next.exceptions.find((ex) => ex.order_id === x.orderId);
-          return found ? { ...x, found } : x;
+          const mine = (r: { order_id: string }) => r.order_id === x.orderId;
+          return {
+            ...x,
+            found: next.exceptions.find(mine) ?? x.found,
+            investigation: next.investigations?.find(mine) ?? x.investigation,
+          };
         });
       };
       source.onerror = () => {
@@ -98,16 +148,8 @@ export function useLivePayments() {
   }, []);
 
   const breakPayment = useCallback(async (kind: Fault) => {
-    const res = await fetch(`${API}/api/faults`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ kind }),
-    });
-    const body = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      throw new Error(typeof body.detail === "string" ? body.detail : "The server refused that.");
-    }
-    setExperiment({ orderId: body.order_id, kind, found: null });
+    const { order_id } = await post("/api/faults", { kind });
+    setExperiment({ orderId: order_id, kind });
   }, []);
 
   return { snapshot, connected, experiment, breakPayment };

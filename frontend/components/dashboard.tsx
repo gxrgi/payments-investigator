@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   investigate,
   usd,
@@ -107,13 +107,7 @@ export function Dashboard() {
           </div>
         </>
       ) : (
-        <section className="mt-10 rounded-lg border border-rule bg-card p-8">
-          <h2 className="text-lg font-semibold">Waking up the server</h2>
-          <p className="mt-2 max-w-prose text-muted">
-            This demo sleeps when nobody is watching. After a quiet spell it can take about a minute
-            to start. Payments will appear here on their own.
-          </p>
-        </section>
+        <WakingUp />
       )}
 
       <footer className="mt-10 text-sm text-muted">
@@ -123,6 +117,50 @@ export function Dashboard() {
         Real payouts take days; this demo waits seconds.
       </footer>
     </main>
+  );
+}
+
+const USUAL_WAKE_SECONDS = 60;
+
+/** Shown until the first data arrives. The free server sleeps when nobody visits. */
+function WakingUp() {
+  const [seconds, setSeconds] = useState(0);
+
+  useEffect(() => {
+    const start = Date.now();
+    const timer = setInterval(() => setSeconds(Math.round((Date.now() - start) / 1000)), 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  // A server that is awake answers at once, so don't flash the long message.
+  if (seconds < 3) return <p className="mt-10 text-muted">Connecting to the live system…</p>;
+
+  return (
+    <section className="mt-10 rounded-lg border border-rule bg-card p-6 sm:p-8">
+      <h2 className="text-xl font-semibold">Waking up the server. Please stay on this page.</h2>
+      <p className="mt-2 max-w-prose text-muted">
+        This wait is normal. The demo runs on a free server that goes to sleep when nobody has
+        visited for a while, and waking it takes about a minute. The live dashboard will appear here
+        by itself.
+      </p>
+      <div aria-hidden className="mt-6 h-2 max-w-prose overflow-hidden rounded-full bg-rule">
+        <div
+          className="h-full rounded-full bg-good motion-safe:transition-[width] motion-safe:duration-1000 motion-safe:ease-linear"
+          style={{ width: `${Math.min(seconds / USUAL_WAKE_SECONDS, 0.97) * 100}%` }}
+        />
+      </div>
+      <p className="mt-2 text-sm tabular-nums text-muted">
+        {seconds <= USUAL_WAKE_SECONDS + 30
+          ? `${seconds} seconds so far`
+          : "This is taking longer than usual, but the page is still trying."}
+      </p>
+      <h3 className="mt-6 font-medium">Once it&apos;s awake, you can</h3>
+      <ol className="mt-1 max-w-prose list-inside list-decimal text-muted">
+        <li>Break a payment, such as charging a card twice.</li>
+        <li>Watch the system catch it and show its evidence.</li>
+        <li>Ask an AI why it happened, then approve or reject its fix.</li>
+      </ol>
+    </section>
   );
 }
 

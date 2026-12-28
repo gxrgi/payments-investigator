@@ -1,0 +1,68 @@
+{
+ "duplicate_charge": {
+  "always_guess_commonest": 0.508,
+  "cases": 10000,
+  "top_cause_right": 0.895,
+  "answered": 0.797,
+  "right_when_answered": 1.0,
+  "calibration_error": 0.0045
+ },
+ "missing_settlement": {
+  "always_guess_commonest": 0.339,
+  "cases": 10000,
+  "top_cause_right": 0.897,
+  "answered": 0.934,
+  "right_when_answered": 0.922,
+  "calibration_error": 0.0087
+ },
+ "settlement_mismatch": {
+  "always_guess_commonest": 0.508,
+  "cases": 10000,
+  "top_cause_right": 1.0,
+  "answered": 1.0,
+  "right_when_answered": 1.0,
+  "calibration_error": 0.0
+ },
+ "wrong_fee": {
+  "always_guess_commonest": 0.502,
+  "cases": 10000,
+  "top_cause_right": 1.0,
+  "answered": 1.0,
+  "right_when_answered": 1.0,
+  "calibration_error": 0.0
+ },
+ "overall": {
+  "cases": 40000,
+  "top_cause_right": 0.948,
+  "answered": 0.933,
+  "right_when_answered": 0.98,
+  "calibration_error": 0.0035,
+  "calibration": [
+   {
+    "said": 0.508,
+    "was_right": 0.496,
+    "cases": 2684
+   },
+   {
+    "said": 0.647,
+    "was_right": 0.571,
+    "cases": 7
+   },
+   {
+    "said": 0.787,
+    "was_right": 0.813,
+    "cases": 2654
+   },
+   {
+    "said": 0.817,
+    "was_right": 0.744,
+    "cases": 43
+   },
+   {
+    "said": 0.994,
+    "was_right": 0.993,
+    "cases": 34612
+   }
+  ]
+ }
+}

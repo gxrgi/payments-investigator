@@ -1,9 +1,11 @@
-"""Train the cause ranker, measure it on unseen cases, and save both.
+"""Train the cause ranker, measure it on unseen cases, and save both. The website's scorecard
+shows the measurements.
 
     .venv/bin/python -m training.train_ranker
 """
 import json
 import random
+from pathlib import Path
 
 import numpy as np
 from sklearn.linear_model import LogisticRegression
@@ -13,6 +15,7 @@ from training.cases import SYMPTOMS, make
 from training.evaluate import evaluate
 
 TRAIN, TEST = 20_000, 10_000  # cases per symptom
+SCORECARD = Path(__file__).parents[2] / "frontend" / "data" / "ranker.json"
 
 
 def main() -> None:
@@ -33,6 +36,7 @@ def main() -> None:
     random.seed(8)  # new cases, never seen in training
     model["evaluation"] = evaluate({s: [make(s) for _ in range(TEST)] for s in SYMPTOMS})
     ranker.MODEL_PATH.write_text(json.dumps(model, indent=1) + "\n")
+    SCORECARD.write_text(json.dumps(model["evaluation"], indent=1) + "\n")
     print(json.dumps(model["evaluation"], indent=1))
 
 

@@ -1,4 +1,6 @@
+import json
 import random
+from pathlib import Path
 
 import pytest
 
@@ -35,3 +37,8 @@ def test_mistyped_reference_counts_as_similar_but_a_stranger_does_not():
                             [{"reference": ref}])["similar_reference"]
     assert similar("ord_12354678") and similar("ord_1234567")
     assert not similar("ord_9ab0c1d2") and not similar("inv_87654321")
+
+
+def test_the_scorecard_shows_the_results_of_this_model():
+    shown = Path(__file__).parents[2] / "frontend" / "data" / "ranker.json"
+    assert json.loads(shown.read_text()) == ranker.MODEL["evaluation"]

@@ -1,0 +1,142 @@
+{
+ "crashes": {
+  "date": "2026-12-27",
+  "computer": "a laptop with an Apple M1 chip",
+  "database_ms_away": 1,
+  "kills": 20,
+  "while_saving": 20,
+  "events": 29109,
+  "lost": 0,
+  "counted_twice": 0,
+  "out_of_balance_cents": 0,
+  "wrong_verdicts": 0
+ },
+ "speed_before": {
+  "date": "2026-12-27",
+  "computer": "a laptop with an Apple M1 chip",
+  "database_ms_away": 1,
+  "steps": [
+   {
+    "payments_per_second": 10,
+    "typical_wait": 0.59,
+    "wait_95": 0.84,
+    "kept_up": true
+   },
+   {
+    "payments_per_second": 15,
+    "typical_wait": 1.1,
+    "wait_95": 1.72,
+    "kept_up": true
+   },
+   {
+    "payments_per_second": 20,
+    "typical_wait": 2.08,
+    "wait_95": 3.25,
+    "kept_up": false
+   }
+  ],
+  "highest": 15
+ },
+ "speed": {
+  "date": "2026-12-27",
+  "computer": "a laptop with an Apple M1 chip",
+  "database_ms_away": 1,
+  "steps": [
+   {
+    "payments_per_second": 10,
+    "typical_wait": 0.28,
+    "wait_95": 0.51,
+    "kept_up": true
+   },
+   {
+    "payments_per_second": 30,
+    "typical_wait": 0.29,
+    "wait_95": 0.51,
+    "kept_up": true
+   },
+   {
+    "payments_per_second": 100,
+    "typical_wait": 0.32,
+    "wait_95": 0.55,
+    "kept_up": true
+   },
+   {
+    "payments_per_second": 300,
+    "typical_wait": 0.35,
+    "wait_95": 0.58,
+    "kept_up": true
+   },
+   {
+    "payments_per_second": 1000,
+    "typical_wait": 0.44,
+    "wait_95": 0.58,
+    "kept_up": true
+   },
+   {
+    "payments_per_second": 2000,
+    "typical_wait": 0.56,
+    "wait_95": 0.71,
+    "kept_up": true
+   },
+   {
+    "payments_per_second": 2500,
+    "typical_wait": 0.98,
+    "wait_95": 1.33,
+    "kept_up": true
+   },
+   {
+    "payments_per_second": 3500,
+    "typical_wait": 2.57,
+    "wait_95": 3.27,
+    "kept_up": false
+   }
+  ],
+  "highest": 2500
+ },
+ "viewers_before": {
+  "date": "2026-12-27",
+  "computer": "a laptop with an Apple M1 chip",
+  "database_ms_away": 1,
+  "steps": [
+   {
+    "viewers": 100,
+    "updates_per_second": 1.83,
+    "slowest": 1.83,
+    "cpu_percent": 6.5,
+    "memory_mb": 75,
+    "mb_per_viewer_hour": 16.83
+   },
+   {
+    "viewers": 300,
+    "updates_per_second": 2.0,
+    "slowest": 2.0,
+    "cpu_percent": 7.1,
+    "memory_mb": 86,
+    "mb_per_viewer_hour": 20.0
+   }
+  ]
+ },
+ "viewers": {
+  "date": "2026-12-27",
+  "computer": "a laptop with an Apple M1 chip",
+  "database_ms_away": 1,
+  "steps": [
+   {
+    "viewers": 100,
+    "updates_per_second": 2.0,
+    "slowest": 2.0,
+    "cpu_percent": 4.0,
+    "memory_mb": 73,
+    "mb_per_viewer_hour": 0.76
+   },
+   {
+    "viewers": 1000,
+    "updates_per_second": 2.0,
+    "slowest": 1.83,
+    "cpu_percent": 8.3,
+    "memory_mb": 101,
+    "mb_per_viewer_hour": 0.77
+   }
+  ]
+ }
+}

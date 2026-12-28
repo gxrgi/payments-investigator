@@ -13,6 +13,7 @@ import {
   type Payment,
   type Snapshot,
 } from "@/lib/api";
+import { DemoVideo } from "@/components/demo-video";
 import { AskAi, Case, Investigations, type Ask } from "@/components/investigations";
 import { SiteNav } from "@/components/site-nav";
 import { Card, CAUSE_NAMES, KIND_NAMES, RightAnswer } from "@/components/ui";
@@ -147,7 +148,6 @@ function WakingUp() {
   // A server that is awake answers at once, so don't flash the long message.
   if (seconds < 3) return <p className="mt-10 text-muted">Connecting to the live system…</p>;
 
-  const canMove = window.matchMedia("(prefers-reduced-motion: no-preference)").matches;
   return (
     <section className="mt-10 grid items-start gap-8 rounded-lg border border-rule bg-card p-6 sm:p-8 lg:grid-cols-[2fr_3fr]">
       <div>
@@ -177,16 +177,7 @@ function WakingUp() {
         </p>
       </div>
       <figure>
-        <video
-          className="aspect-[8/5] w-full rounded-md border border-rule"
-          src="/demo.mp4"
-          poster="/demo.jpg"
-          autoPlay={canMove}
-          muted
-          loop
-          playsInline
-          controls
-        />
+        <DemoVideo loop />
         <figcaption className="mt-2 text-sm text-muted">
           While you wait: break a payment, watch the system catch it, and let an AI find out why.
         </figcaption>

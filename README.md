@@ -12,9 +12,9 @@ no real money ever moves.
 [Live demo](https://payments-investigator.vercel.app) ·
 [Scorecard](https://payments-investigator.vercel.app/scorecard): how often it is right, and how much it can take
 
-[![An AI names the cause of a double charge and shows its proof](frontend/public/demo.jpg)](https://payments-investigator.vercel.app/demo.mp4)
+[![An AI names the cause of a double charge and shows its proof](frontend/public/demo.jpg)](https://payments-investigator.vercel.app/video)
 
-▶ [Watch the demo](https://payments-investigator.vercel.app/demo.mp4) (55 seconds)
+▶ [Watch the demo](https://payments-investigator.vercel.app/video) (55 seconds)
 
 ## Run it locally
 

@@ -12,6 +12,7 @@ import os
 import sys
 import time
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 
 import httpx
 
@@ -42,24 +43,27 @@ class LiveSite:
             time.sleep(3)
         raise Problem(f"The server was not ready after {patience:.0f} s. Last answer: {seen}.")
 
-    def updates(self, patience: float) -> Iterator[dict]:
-        deadline = time.monotonic() + patience
+    @contextmanager
+    def dashboard(self) -> Iterator[None]:
+        """Keep the live feed open for the whole visit, like a browser does. The server sleeps
+        when nobody is watching, and then it refuses to break a payment."""
         with self.http.stream("GET", f"{self.server}/api/stream") as reply:
             if not reply.is_success:
                 raise Problem(f"The live feed answered {reply.status_code}.")
-            for line in reply.iter_lines():
-                if line.startswith("data: "):
-                    yield json.loads(line[6:])
-                if time.monotonic() > deadline:
-                    return
+            self.updates = (json.loads(line[6:]) for line in reply.iter_lines()
+                            if line.startswith("data: "))
+            yield
 
     def wait_for(self, what: str, patience: float, find: Callable[[dict], object]):
         """Watch the live feed until `find` returns something."""
-        for update in self.updates(patience):
+        deadline = time.monotonic() + patience
+        for update in self.updates:
             if update["ledger_sum_cents"]:
                 raise Problem(f"The books are off by {update['ledger_sum_cents']} cents.")
             if found := find(update):
                 return found
+            if time.monotonic() > deadline:
+                break
         raise Problem(f"{what} did not happen within {patience:.0f} s.")
 
     def post(self, path: str, data: dict) -> dict:
@@ -70,14 +74,19 @@ class LiveSite:
 
 
 def check(site: LiveSite, version: str | None, say: Callable[[str], None]) -> None:
-    for page in ("", "/scorecard"):
+    for page in ("", "/scorecard", "/video"):
         reply = site.http.get(site.website + page)
         if not reply.is_success or "Payments investigator" not in reply.text:
             raise Problem(f"The website's page {page or '/'} did not load ({reply.status_code}).")
-    say("Website: both pages load.")
+    say("Website: every page loads.")
 
     seconds, running = site.wake(version, 900 if version else 180)
     say(f"Server: awake after {seconds:.0f} s, running version {running}.")
+    with site.dashboard():
+        break_a_payment(site, say)
+
+
+def break_a_payment(site: LiveSite, say: Callable[[str], None]) -> None:
     first = site.wait_for("The first update", 60, lambda u: u)
     say(f"Live feed: {first['events']:,} events, books balanced.")
 

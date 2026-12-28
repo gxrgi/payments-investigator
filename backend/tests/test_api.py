@@ -11,7 +11,8 @@ from tests.test_pipeline import run, url  # noqa: F401
 
 
 @pytest.fixture
-def site(url, run, monkeypatch):  # noqa: F811
+def script(url, run, monkeypatch):  # noqa: F811
+    """Settings for a quick test server. Returns the stand-in for the AI."""
     async def nothing(_):
         pass
     run(nothing)  # Start from empty tables.
@@ -27,6 +28,11 @@ def site(url, run, monkeypatch):  # noqa: F811
         pass
     script.close = close
     monkeypatch.setattr(main.ai, "Assistant", lambda *_: script)
+    return script
+
+
+@pytest.fixture
+def site(script):
     with TestClient(main.app) as client:
         client.script = script
         yield client

@@ -2,11 +2,17 @@
 import gzip
 import json
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
+import uvicorn
 
 import live_check
+from app import faults, main, simulator
+from tests.test_api import script  # noqa: F401
+from tests.test_investigator import PROCESSOR, answer
+from tests.test_pipeline import run, url  # noqa: F401
 
 ORDER = "ord_1"
 MISMATCH = {"order_id": ORDER, "kind": "wrong_fee"}
@@ -36,7 +42,8 @@ def site():
             if self.path == "/health":
                 self.reply({"ok": True, "version": state.version})
             elif self.path == "/api/stream":
-                body = "".join(f"data: {json.dumps(u)}\n\n" for u in state.updates)
+                # One for each thing the check waits for.
+                body = "".join(f"data: {json.dumps(u)}\n\n" for u in state.updates * 3)
                 self.reply(gzip.compress(body.encode()), "gzip")
             else:
                 self.reply(state.page.encode())
@@ -74,6 +81,28 @@ def test_a_healthy_site_passes(site):
     said = visit(site, "abc1234def")
     assert "caught as wrong fee" in said and "AI: answered fee overcharged" in said
     assert [path for path, _ in site.posts] == ["/api/faults", "/api/investigations"]
+
+
+def test_the_real_server_passes_when_nobody_else_is_watching(site, script, monkeypatch):  # noqa: F811
+    """It once failed every time, because it closed the feed before breaking a payment."""
+    monkeypatch.setattr(faults, "CAUSES", [faults.CHARGE_RETRIED])
+    monkeypatch.setattr(simulator, "hide_clue", lambda: False)
+    script.turns = [PROCESSOR, answer(faults.CHARGE_RETRIED, "R2", "R3")]
+    server = uvicorn.Server(uvicorn.Config(main.app, port=0, log_level="error",
+                                           timeout_graceful_shutdown=1))
+    thread = threading.Thread(target=server.run)
+    thread.start()
+    try:
+        while not server.started:
+            assert thread.is_alive()
+            time.sleep(0.01)
+        port = server.servers[0].sockets[0].getsockname()[1]
+        lines = []
+        live_check.check(live_check.LiveSite(f"http://127.0.0.1:{port}", site.url), None, lines.append)
+    finally:
+        server.should_exit = True
+        thread.join()
+    assert "caught as duplicate charge" in lines[-2] and "AI: answered charge retried" in lines[-1]
 
 
 def test_it_never_approves_a_fix(site):

@@ -2,6 +2,7 @@ import os
 from datetime import timedelta
 
 DATABASE_URL = os.environ.get("DATABASE_URL", "")
+VERSION = os.environ.get("RENDER_GIT_COMMIT", "local")[:7]
 ALLOWED_ORIGINS = [o.strip() for o in os.environ.get(
     "ALLOWED_ORIGINS", "http://localhost:3000").split(",") if o.strip()]
 
@@ -40,7 +41,7 @@ PAYOUT_TRAVELS_FOR = timedelta(seconds=1)
 SECOND_LOOK_AFTER = timedelta(seconds=10)
 
 # Free database storage is limited, so old demo data is cleared.
-MAX_PAYMENTS = 20_000
+MAX_PAYMENTS = int(os.environ.get("MAX_PAYMENTS", 20_000))
 
 FAULTS_PER_MINUTE_PER_VISITOR = 10
 FAULTS_PER_MINUTE_TOTAL = 60

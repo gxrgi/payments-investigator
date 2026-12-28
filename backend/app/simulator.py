@@ -4,12 +4,12 @@ import uuid
 from datetime import datetime, timedelta
 
 from psycopg import AsyncConnection
-from psycopg.types.json import Jsonb
 
-from . import config, faults
+from . import config, db, faults
 from .matching import contract_fee, foreign_card_fee
-from .stream import (CAPTURED, ORDER_PLACED, PAYOUT_HELD, PAYOUT_SENT, REFUNDED, SETTLED,
-                     UNMATCHED_CREDIT, publish)
+from .stream import wait_to_publish
+from .stream_types import (CAPTURED, ORDER_PLACED, PAYOUT_HELD, PAYOUT_SENT, REFUNDED, SETTLED,
+                           UNMATCHED_CREDIT)
 
 
 def new_ref(prefix: str) -> str:
@@ -104,7 +104,7 @@ async def create_payment(conn: AsyncConnection, now: datetime, cause: str | None
         raise ValueError(f"unknown cause {cause}")
     order_id = new_ref("ord")
     timeline = plan(order_id, random.randint(800, 25_000), cause, late, clue_hidden)
-    async with conn.transaction():
+    async with conn.pipeline(), conn.transaction():
         if cause:
             await conn.execute(
                 """INSERT INTO injected_faults
@@ -117,12 +117,9 @@ async def create_payment(conn: AsyncConnection, now: datetime, cause: str | None
 
 async def _schedule(conn: AsyncConnection, now: datetime,
                     timeline: list[tuple[float, str, str, dict]]) -> None:
-    async with conn.cursor() as cur:
-        await cur.executemany(
-            """INSERT INTO scheduled_events (event_id, type, order_id, payload, due_at)
-               VALUES (%s, %s, %s, %s, %s)""",
-            [(new_ref("evt"), type_, order_id, Jsonb(data), now + timedelta(seconds=after))
-             for after, type_, order_id, data in timeline])
+    await db.write(conn, "scheduled_events", "event_id, type, order_id, payload, due_at", [
+        {"event_id": new_ref("evt"), "type": type_, "order_id": order_id, "payload": data,
+         "due_at": now + timedelta(seconds=after)} for after, type_, order_id, data in timeline])
 
 
 async def processor_sends_payout(conn: AsyncConnection, now: datetime, order_id: str) -> None:
@@ -158,12 +155,12 @@ async def background_traffic(conn: AsyncConnection, now: datetime) -> None:
 
 
 async def emit_due(conn: AsyncConnection, now: datetime) -> int:
-    """Move events whose time has come into the stream, in one transaction."""
-    async with conn.transaction():
+    """Move events whose time has come into the stream, oldest first."""
+    async with conn.pipeline(), conn.transaction():
+        await wait_to_publish(conn)
         cur = await conn.execute(
-            """DELETE FROM scheduled_events WHERE due_at <= %s
-               RETURNING event_id, type, order_id, payload, due_at""", (now,))
-        due = sorted(await cur.fetchall(), key=lambda e: e["due_at"])
-        for e in due:
-            await publish(conn, e["event_id"], e["type"], e["order_id"], e["payload"], e["due_at"])
-    return len(due)
+            """WITH due AS (DELETE FROM scheduled_events WHERE due_at <= %s RETURNING *)
+               INSERT INTO events (event_id, type, order_id, payload, occurred_at)
+               SELECT event_id, type, order_id, payload, due_at FROM due ORDER BY due_at
+               ON CONFLICT (event_id) DO NOTHING""", (now,))
+    return cur.rowcount

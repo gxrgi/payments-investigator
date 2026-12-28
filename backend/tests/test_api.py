@@ -33,14 +33,14 @@ def site(url, run, monkeypatch):  # noqa: F811
 
 
 def open_dashboard(site):
-    site.portal.call(main.app.state.hub.watched.set)
+    site.portal.call(main.app.state.feed.watched.set)
     wait_for(lambda snap: True)
 
 
 def wait_for(ready, seconds=10):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
-        snap = json.loads(main.app.state.hub.latest or "null")
+        snap = json.loads(main.app.state.feed.latest or "null")
         if snap and (found := ready(snap)):
             return found
         time.sleep(0.05)
@@ -72,6 +72,23 @@ def test_from_broken_payment_to_approved_fix(site):
     assert closed["resolution"].startswith("Refunded $")
     snap = wait_for(lambda s: s if s["score"]["ai_causes"]["right"] else None)
     assert snap["ai"]["model"] == "scripted" and snap["ledger_sum_cents"] == 0
+
+    live = site.get("/api/scorecard").json()
+    assert live["ai"] | {"typical_seconds": None} == {
+        "cases": 1, "right": 1, "unsure": 0, "wrong": 0, "typical_seconds": None,
+        "tokens_per_case": None}
+    assert 0 <= live["ai"]["typical_seconds"] < 5
+
+
+def test_the_scorecard_works_before_anyone_opens_the_dashboard(site):
+    live = site.get("/api/scorecard")
+    assert live.status_code == 200 and live.json()["waits"] is None
+    assert live.json()["ai"]["cases"] == 0
+
+
+def test_health_says_which_version_is_running(site):
+    """Render once showed "Live" while the old version was still running."""
+    assert site.get("/health").json() == {"ok": True, "version": config.VERSION}
 
 
 def test_limits_turn_visitors_away_without_queueing_anything(site, monkeypatch):

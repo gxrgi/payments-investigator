@@ -11,9 +11,10 @@ from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
 
 import httpx
+from opentelemetry.trace import SpanKind
 from psycopg import AsyncConnection
 
-from . import config
+from . import config, telemetry
 
 log = logging.getLogger("payments.ai")
 
@@ -104,7 +105,7 @@ class Assistant:
             async with self._connect() as conn:
                 request_id = await reserve(conn, order_id, largest, self._clock())
             try:
-                r = await self._http.post("/chat/completions", json=body)
+                r = await self._send(body)
             except httpx.TransportError as e:
                 # Groq may have answered before the line dropped, so the reservation stays.
                 log.warning("Groq did not answer: %s", type(e).__name__)
@@ -140,6 +141,21 @@ class Assistant:
             log.error("Groq refused a request: HTTP %s %s", r.status_code, code)
             raise AiError("The AI service refused the request.")
         raise AiError("The AI service is busy. Try again in a minute.")
+
+    async def _send(self, body: dict) -> httpx.Response:
+        """One request, traced under the names that monitoring tools expect for AI calls."""
+        with telemetry.tracer.start_as_current_span(
+                f"chat {self.model}", kind=SpanKind.CLIENT,
+                attributes={"gen_ai.operation.name": "chat", "gen_ai.provider.name": "groq",
+                            "gen_ai.request.model": self.model}) as span:
+            r = await self._http.post("/chat/completions", json=body)
+            span.set_attribute("http.response.status_code", r.status_code)
+            if r.status_code == 200:
+                used = r.json()["usage"]
+                span.set_attributes({"gen_ai.usage.input_tokens": used.get("prompt_tokens", 0),
+                                     "gen_ai.usage.output_tokens": used.get("completion_tokens", 0)})
+                telemetry.ai_tokens.add(used["total_tokens"])
+            return r
 
     async def _settle(self, request_id: int, tokens: int) -> None:
         async with self._connect() as conn:

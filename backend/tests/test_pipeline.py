@@ -1,6 +1,7 @@
 """Runs the real SQL against a real Postgres."""
 import asyncio
 import itertools
+import random
 from datetime import datetime, timedelta, timezone
 
 import pgserver
@@ -60,6 +61,21 @@ def test_any_arrival_order_matches(run, arrival):
         "bank_cash": 9_680, "fee_expense": 320, "sales": -10_000, "processor_receivable": 0}
 
 
+def test_scheduled_events_enter_the_stream_oldest_first(run):
+    when = [i / 10 for i in range(300)]
+    random.Random(5).shuffle(when)
+
+    async def scenario(conn):
+        await simulator._schedule(conn, T0, [(s, stream.PAYOUT_HELD, f"o{s}", {}) for s in when])
+        early = await simulator.emit_due(conn, SEC(10))
+        late = await simulator.emit_due(conn, SEC(100))
+        rows = await (await conn.execute("SELECT occurred_at FROM events ORDER BY seq")).fetchall()
+        return early, late, [r["occurred_at"] for r in rows]
+    early, late, order = run(scenario)
+    assert (early, late) == (101, 199)
+    assert order == sorted(order) and len(order) == 300
+
+
 def test_redelivered_events_move_money_once(run):
     async def scenario(conn):
         for _ in range(3):
@@ -72,23 +88,50 @@ def test_redelivered_events_move_money_once(run):
 def test_crash_mid_batch_leaves_nothing_behind_then_recovers(run, monkeypatch):
     async def scenario(conn):
         await send(conn, ORDER, CHARGE, PAYOUT)
-        real, calls = stream._apply, 0
+        real, half_done = stream._judge, []
 
-        async def flaky(c, event):
-            nonlocal calls
-            calls += 1
-            if calls == 3:
-                raise ConnectionError("crash")
-            await real(c, event)
+        async def crash(c, payments, now):
+            # The ledger entries are written by now, but nobody else can see them yet.
+            half_done.append((await one(c, "SELECT count(*) AS n FROM journal_entries"))["n"])
+            raise ConnectionError("crash")
 
-        monkeypatch.setattr(stream, "_apply", flaky)
+        monkeypatch.setattr(stream, "_judge", crash)
         with pytest.raises(ConnectionError):
             await stream.consume(conn, SEC(1))
         after_crash = await one(conn, "SELECT count(*) AS n FROM journal_entries")
-        monkeypatch.setattr(stream, "_apply", real)
+        monkeypatch.setattr(stream, "_judge", real)
         await stream.consume(conn, SEC(1))
-        return after_crash["n"], (await snapshot.build(conn))["counts"]["matched"]
-    assert run(scenario) == (0, 1)
+        return half_done, after_crash["n"], (await snapshot.build(conn))["counts"]["matched"]
+    assert run(scenario) == ([2], 0, 1)
+
+
+def test_the_size_of_a_batch_changes_nothing(run):
+    """One event at a time is easy to reason about. A big batch must give the same books."""
+    cases = [(cause, False, hidden) for cause in faults.CAUSES for hidden in (False, True)]
+    cases += [(None, late, False) for late in (True, False) for _ in range(10)]
+    events = sorted((after, simulator.new_ref("evt"), *rest)
+                    for i, (cause, late, hidden) in enumerate(cases)
+                    for after, *rest in simulator.plan(f"ord_{i:08d}", 5_000 + i, cause, late, hidden))
+
+    def books(limit):
+        async def scenario(conn):
+            for after, event_id, type_, order_id, data in events:
+                await stream.publish(conn, event_id, type_, order_id, data, SEC(after))
+            sizes = []
+            while batch := await stream.consume(conn, SEC(30), limit):
+                sizes.append(len(batch))
+            await stream.check_deadlines(conn, SEC(30))
+            return max(sizes), [await (await conn.execute(sql)).fetchall() for sql in (
+                "SELECT * FROM payments ORDER BY order_id",
+                "SELECT * FROM exceptions ORDER BY order_id",
+                "SELECT * FROM records ORDER BY event_id",
+                """SELECT event_id, description, account, amount_cents
+                   FROM journal_entries JOIN postings ON entry_id = id
+                   ORDER BY event_id, account""")]
+        return run(scenario)
+    (one_by_one, expected), (at_once, actual) = books(1), books(1_000)
+    assert (one_by_one, at_once) == (1, len(events))
+    assert actual == expected and all(expected)
 
 
 def test_missing_payout_is_flagged_then_closes_if_it_arrives(run):

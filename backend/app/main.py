@@ -1,7 +1,7 @@
 import asyncio
-import json
 import logging
 import random
+import threading
 import time
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager
@@ -14,27 +14,10 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
 from . import (ai, config, db, faults, investigator, review, simulator, snapshot, stream,
-               stripe_processor)
+               stripe_processor, telemetry)
+from .feed import Feed
 
 log = logging.getLogger("payments")
-
-
-class Hub:
-    """Holds the latest snapshot and wakes every connected dashboard."""
-
-    def __init__(self) -> None:
-        self.viewers = 0
-        self.latest: str | None = None
-        self.version = 0
-        self.changed = asyncio.Condition()
-        self.watched = asyncio.Event()
-        self.migrated = asyncio.Event()
-
-    async def broadcast(self, data: dict) -> None:
-        async with self.changed:
-            self.latest = json.dumps(data, default=str)
-            self.version += 1
-            self.changed.notify_all()
 
 
 class RateLimit:
@@ -55,59 +38,90 @@ class RateLimit:
         return True
 
 
-async def tick(conn) -> None:
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+async def tick(conn, waits: telemetry.Waits, awake_since: datetime) -> None:
     """One step of the world. The order matters: after a pause, overdue payouts are
     delivered before deadlines are checked, so a nap never looks like missing money."""
-    now = datetime.now(timezone.utc)
-    await simulator.background_traffic(conn, now)
-    await simulator.emit_due(conn, now)
-    while await stream.consume(conn, now) == 200:
-        pass
-    await stream.check_deadlines(conn, now)
+    now = utcnow()
+    with telemetry.step("simulate"):
+        await simulator.background_traffic(conn, now)
+    with telemetry.step("publish"):
+        await simulator.emit_due(conn, now)
+    with telemetry.step("check") as span:
+        checked, full = 0, True
+        while full:
+            events = await stream.consume(conn, now)
+            for event in events:
+                # Nobody was waiting while the server slept, so a nap does not count.
+                waits.add((utcnow() - max(event["occurred_at"], awake_since)).total_seconds())
+            checked, full = checked + len(events), len(events) == stream.BATCH
+        span.set_attribute("events", checked)
+    with telemetry.step("deadlines"):
+        await stream.check_deadlines(conn, now)
     await review.score(conn)
 
 
+async def prepare(app: FastAPI, conn) -> None:
+    """Bring the database tables up to date, once after each start."""
+    async with app.state.preparing:
+        if not app.state.ready.is_set():
+            await db.migrate(conn)
+            await review.recover(conn)
+            app.state.ready.set()
+
+
 async def worker(app: FastAPI) -> None:
-    hub, pool = app.state.hub, app.state.pool
+    feed, pool = app.state.feed, app.state.pool
+    awake_since, measuring = utcnow(), False
     while True:
-        # Sleep until someone is watching. This keeps the free database free.
-        await hub.watched.wait()
+        if not feed.watched.is_set():
+            # Sleep until someone is watching. This keeps the free database free.
+            await feed.watched.wait()
+            awake_since = utcnow()
         started = time.monotonic()
         try:
             async with pool.connection() as conn:
-                if not hub.migrated.is_set():
-                    await db.migrate(conn)
-                    await review.recover(conn)
-                    hub.migrated.set()
-                await tick(conn)
-                data = await snapshot.build(conn)
-                helper = app.state.ai
-                data["ai"] = {"cases_left": await helper.cases_left(conn, datetime.now(timezone.utc)),
-                              "model": helper.model} if helper else None
+                await prepare(app, conn)
+                with telemetry.step("update"):
+                    await tick(conn, app.state.waits, awake_since)
+                    with telemetry.step("snapshot"):
+                        data = await snapshot.build(conn)
+                    helper = app.state.ai
+                    data["ai"] = {"cases_left": await helper.cases_left(conn, utcnow()),
+                                  "model": helper.model} if helper else None
                 if sum(data["counts"].values()) > config.MAX_PAYMENTS:
                     await db.clear_demo_data(conn)
-            await hub.broadcast(data)
+            await feed.publish(data)
+            if not measuring:
+                measuring = True
+                threading.Thread(target=telemetry.start, args=(feed,), daemon=True).start()
         except Exception:
             log.exception("tick failed; retrying")
+            telemetry.failures.add(1, {"where": "update"})
             await asyncio.sleep(2)
         await asyncio.sleep(max(0.05, config.TICK_SECONDS - (time.monotonic() - started)))
 
 
 async def stripe_worker(app: FastAPI) -> None:
     """Separate from the main loop so a slow Stripe call never freezes the dashboard."""
-    hub, pool, stripe = app.state.hub, app.state.pool, app.state.stripe
-    await hub.migrated.wait()
+    feed, pool, stripe = app.state.feed, app.state.pool, app.state.stripe
+    await app.state.ready.wait()
     next_order = 0.0
     while True:
-        await hub.watched.wait()
+        await feed.watched.wait()
         try:
             async with pool.connection() as conn:
                 if time.monotonic() >= next_order:
                     next_order = time.monotonic() + config.STRIPE_ORDER_EVERY_SECONDS
-                    await stripe_processor.place_order(conn, datetime.now(timezone.utc))
-                await stripe_processor.advance(conn, stripe, datetime.now(timezone.utc))
+                    await stripe_processor.place_order(conn, utcnow())
+                with telemetry.tracer.start_as_current_span("stripe"):
+                    await stripe_processor.advance(conn, stripe, utcnow())
         except Exception:
             log.exception("stripe step failed; retrying")
+            telemetry.failures.add(1, {"where": "stripe"})
             await asyncio.sleep(5)
         await asyncio.sleep(1)
 
@@ -120,13 +134,16 @@ async def ai_worker(app: FastAPI) -> None:
             await investigator.run(app.state.pool.connection, app.state.ai, order_id)
         except Exception:
             log.exception("could not save the investigation of %s", order_id)
+            telemetry.failures.add(1, {"where": "ai"})
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     if not config.DATABASE_URL:
         raise RuntimeError("DATABASE_URL is not set")
-    app.state.hub = Hub()
+    app.state.feed = Feed()
+    app.state.ready, app.state.preparing = asyncio.Event(), asyncio.Lock()
+    app.state.waits = telemetry.Waits()
     app.state.limits = RateLimit(seconds=60)
     app.state.daily_limits = RateLimit(seconds=24 * 3600)
     app.state.pool = db.make_pool(config.DATABASE_URL)
@@ -150,7 +167,10 @@ async def lifespan(app: FastAPI):
     await app.state.pool.close()
 
 
-app = FastAPI(title="Payments investigator", lifespan=lifespan)
+app = FastAPI(title="Payments investigator", lifespan=lifespan, telemetry={
+    "logs": False, "operation_spans": False,
+    # A live feed stays open for minutes, which would drown out every real request.
+    "exclude": lambda scope: scope["path"] in ("/health", "/api/stream")})
 app.add_middleware(CORSMiddleware, allow_origins=config.ALLOWED_ORIGINS,
                    allow_methods=["GET", "POST"], allow_headers=["Content-Type"])
 
@@ -163,36 +183,25 @@ async def refused(_: Request, reason: review.Refused) -> JSONResponse:
 @app.get("/health")
 async def health() -> dict:
     # Deliberately skips the database, so health checks do not wake it.
-    return {"ok": True}
+    return {"ok": True, "version": config.VERSION}
 
 
 @app.get("/api/stream")
 async def live(request: Request) -> StreamingResponse:
-    hub: Hub = request.app.state.hub
+    return StreamingResponse(
+        request.app.state.feed.watch(), media_type="text/event-stream",
+        # Every browser reads gzip. "no-transform" and the last line tell proxies to pass
+        # each update on at once.
+        headers={"Content-Encoding": "gzip", "Cache-Control": "no-cache, no-transform",
+                 "X-Accel-Buffering": "no"})
 
-    async def feed():
-        hub.viewers += 1
-        hub.watched.set()
-        seen = 0
-        try:
-            while True:
-                message = ": keep-alive\n\n"
-                try:
-                    async with asyncio.timeout(10):
-                        async with hub.changed:
-                            await hub.changed.wait_for(lambda: hub.version > seen)
-                            seen = hub.version
-                            message = f"data: {hub.latest}\n\n"
-                except TimeoutError:
-                    pass
-                yield message
-        finally:
-            hub.viewers -= 1
-            if hub.viewers == 0:
-                hub.watched.clear()
 
-    return StreamingResponse(feed(), media_type="text/event-stream",
-                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+@app.get("/api/scorecard")
+async def scorecard(request: Request) -> dict:
+    """What the live system has done so far. The bigger tests are part of the website itself."""
+    async with request.app.state.pool.connection() as conn:
+        await prepare(request.app, conn)
+        return {"ai": await snapshot.ai_record(conn), "waits": request.app.state.waits.summary()}
 
 
 @app.post("/api/stripe/webhook")
@@ -206,7 +215,7 @@ async def stripe_webhook(request: Request) -> dict:
     if charge:
         async with request.app.state.pool.connection() as conn:
             await stripe_processor.record_charge(
-                conn, request.app.state.stripe, charge, datetime.now(timezone.utc))
+                conn, request.app.state.stripe, charge, utcnow())
     return {"received": True}
 
 
@@ -215,8 +224,7 @@ def visitor(request: Request) -> str:
 
 
 def require_dashboard(request: Request) -> None:
-    hub: Hub = request.app.state.hub
-    if not (hub.watched.is_set() and hub.migrated.is_set()):
+    if not (request.app.state.feed.watched.is_set() and request.app.state.ready.is_set()):
         raise HTTPException(409, "Open the dashboard first")
 
 
@@ -235,7 +243,7 @@ async def break_something(body: FaultRequest, request: Request) -> dict:
     cause = random.choice(faults.CAUSES) if surprise else faults.BUTTONS[body.kind]
     async with request.app.state.pool.connection() as conn:
         order_id = await simulator.create_payment(
-            conn, datetime.now(timezone.utc), cause, by_visitor=True,
+            conn, utcnow(), cause, by_visitor=True,
             clue_hidden=surprise and simulator.hide_clue())
     # Never say which cause was picked: finding it is the point.
     return {"order_id": order_id}
@@ -247,7 +255,7 @@ class CaseRequest(BaseModel):
 
 @app.post("/api/investigations", status_code=202)
 async def investigate(body: CaseRequest, request: Request) -> dict:
-    state, now = request.app.state, datetime.now(timezone.utc)
+    state, now = request.app.state, utcnow()
     if state.ai is None:
         raise HTTPException(404, "The AI investigator is switched off")
     require_dashboard(request)
@@ -274,5 +282,5 @@ async def decide(order_id: str, body: Decision, request: Request) -> dict:
                                           config.DECISIONS_PER_MINUTE_PER_VISITOR):
         raise HTTPException(429, "Too many decisions at once. Try again in a minute.")
     async with request.app.state.pool.connection() as conn:
-        await review.decide(conn, order_id, body.approve, datetime.now(timezone.utc))
+        await review.decide(conn, order_id, body.approve, utcnow())
     return {"order_id": order_id}

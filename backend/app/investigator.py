@@ -6,6 +6,7 @@ moves money, and ordinary code checks its answer before anyone sees it.
 import json
 import logging
 import re
+import time
 from collections.abc import Callable
 from dataclasses import asdict
 from datetime import datetime
@@ -13,7 +14,7 @@ from datetime import datetime
 from psycopg import AsyncConnection
 from psycopg.types.json import Jsonb
 
-from . import config, faults, fixes
+from . import config, faults, fixes, telemetry
 from .ai import AiError, Assistant, Garbled, utcnow
 from .matching import (DUPLICATE_CHARGE, MISSING_SETTLEMENT, SETTLEMENT_MISMATCH, WRONG_FEE,
                        contract_fee, foreign_card_fee, usd)
@@ -273,18 +274,24 @@ async def run(connect: Callable, assistant: Assistant, order_id: str,
             await conn.execute("UPDATE investigations SET steps = steps || %s WHERE order_id = %s",
                                (Jsonb([text]), order_id))
 
-    try:
-        async with connect() as conn:
-            file = await CaseFile.open(conn, case, clock())
-        finding, fix = await _work(connect, assistant, file, step, clock)
-        result = {"status": "done", "finding": Jsonb(finding),
-                  "fix": Jsonb(asdict(fix)) if fix else None, "error": None}
-    except AiError as e:
-        result = {"status": "failed", "finding": None, "fix": None, "error": str(e)}
-    except Exception:
-        log.exception("investigation of %s failed", order_id)
-        result = {"status": "failed", "finding": None, "fix": None,
-                  "error": "Something went wrong on our side."}
+    outcome, started = "failed", time.perf_counter()
+    with telemetry.tracer.start_as_current_span(
+            "investigation", attributes={"payments.symptom": case["symptom"]}) as span:
+        try:
+            async with connect() as conn:
+                file = await CaseFile.open(conn, case, clock())
+            finding, fix = await _work(connect, assistant, file, step, clock)
+            result = {"status": "done", "finding": Jsonb(finding),
+                      "fix": Jsonb(asdict(fix)) if fix else None, "error": None}
+            outcome = "cannot tell" if finding["cause"] == CANNOT_TELL else "answered"
+            span.set_attribute("payments.cause", finding["cause"])
+        except AiError as e:
+            result = {"status": "failed", "finding": None, "fix": None, "error": str(e)}
+        except Exception:
+            log.exception("investigation of %s failed", order_id)
+            result = {"status": "failed", "finding": None, "fix": None,
+                      "error": "Something went wrong on our side."}
+    telemetry.ai_time.record(time.perf_counter() - started, {"outcome": outcome})
     async with connect() as conn:
         await conn.execute(
             """UPDATE investigations SET status = %(status)s, finding = %(finding)s,
@@ -319,19 +326,22 @@ async def _work(connect: Callable, assistant: Assistant, file: CaseFile, step: C
                          "tool_calls": calls})
         for call in calls:
             name = call["function"]["name"]
-            try:
-                args = _arguments(call)
-                async with connect() as conn:
-                    if name == "submit_finding":
-                        case = await fixes.load(conn, file.order_id, clock())
-                        return check(file, case, args)
-                    reply, seen = await file.look_up(conn, name, args)
-                await step(seen)
-            except fixes.NotProven as e:
-                await step(f"Answer sent back: {e}")
-                reply = f"Rejected. {e} Look again, or submit the cause cannot_tell."
-            except BadLookup as e:
-                reply = str(e)
+            with telemetry.tracer.start_as_current_span(
+                    f"execute_tool {name}", attributes={"gen_ai.tool.name": name}) as span:
+                try:
+                    args = _arguments(call)
+                    async with connect() as conn:
+                        if name == "submit_finding":
+                            case = await fixes.load(conn, file.order_id, clock())
+                            return check(file, case, args)
+                        reply, seen = await file.look_up(conn, name, args)
+                    await step(seen)
+                except fixes.NotProven as e:
+                    span.add_event("answer sent back", {"reason": str(e)})
+                    await step(f"Answer sent back: {e}")
+                    reply = f"Rejected. {e} Look again, or submit the cause cannot_tell."
+                except BadLookup as e:
+                    reply = str(e)
             messages.append({"role": "tool", "tool_call_id": call["id"], "content": reply})
 
     return {"cause": CANNOT_TELL, "evidence": [],

@@ -3,6 +3,8 @@ on:
   push:
     branches: [main]
   pull_request:
+# A newer push replaces a run that is still going.
+concurrency: { group: "ci-${{ github.ref }}", cancel-in-progress: true }
 jobs:
   backend:
     runs-on: ubuntu-latest
@@ -23,3 +25,30 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm run build
+  deploy:
+    # Render can't follow a public repository by itself, so tell it when the tests have passed.
+    needs: [backend, frontend]
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    outputs: { updating: "${{ steps.server.outputs.updating }}" }
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - id: server
+        env:
+          HOOK: ${{ secrets.RENDER_DEPLOY_HOOK }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if git diff --quiet "$BEFORE" "$GITHUB_SHA" -- backend; then
+            echo "::notice::The server's code did not change."
+          elif [ -z "$HOOK" ]; then
+            echo "::notice::RENDER_DEPLOY_HOOK is not set, so update the server by hand."
+          else
+            curl --fail --silent --show-error --output /dev/null "$HOOK&ref=$GITHUB_SHA"
+            echo "updating=true" >> "$GITHUB_OUTPUT"
+          fi
+  live:
+    needs: deploy
+    if: needs.deploy.outputs.updating == 'true'
+    uses: ./.github/workflows/live.yml
+    with: { version: "${{ github.sha }}" }

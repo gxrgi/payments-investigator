@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { decide, usd, type Investigation, type Snapshot } from "@/lib/api";
-import { Button, Card, CAUSE_NAMES, KIND_NAMES, RightAnswer, useAction } from "@/components/ui";
+import { Button, Card, CAUSE_NAMES, KIND_NAMES, RightAnswer } from "@/components/ui";
+import { useAction } from "@/components/use-action";
 
 const CANNOT_TELL = "cannot_tell";
 

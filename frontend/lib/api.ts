@@ -92,19 +92,36 @@ async function post(path: string, data: object) {
   return body;
 }
 
+export type LiveRecord = {
+  ai: { cases: number; right: number; unsure: number; wrong: number; typical_seconds: number | null };
+  waits: { events: number; typical: number; most: number } | null;
+};
+
+export async function liveRecord(): Promise<LiveRecord> {
+  const res = await fetch(`${API}/api/scorecard`);
+  if (!res.ok) throw new Error(`The server answered ${res.status}`);
+  return res.json();
+}
+
 export const investigate = (orderId: string) => post("/api/investigations", { order_id: orderId });
 
 export const decide = (orderId: string, approve: boolean) =>
   post(`/api/investigations/${orderId}/decision`, { approve });
 
+// A forgotten page would slowly use up the free server's monthly data.
+export const PAUSE_AFTER_MINUTES = 10;
+const SIGNS_OF_LIFE = ["pointermove", "pointerdown", "keydown", "scroll"] as const;
+
 export function useLivePayments() {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
-  const [connected, setConnected] = useState(false);
+  const [status, setStatus] = useState<"connecting" | "live" | "paused">("connecting");
   const [experiment, setExperiment] = useState<Experiment | null>(null);
 
   useEffect(() => {
     let source: EventSource | null = null;
     let retry: ReturnType<typeof setTimeout> | undefined;
+    let paused = false;
+    let lastSeen = Date.now();
 
     const close = () => {
       clearTimeout(retry);
@@ -113,11 +130,13 @@ export function useLivePayments() {
     };
     const open = () => {
       close();
+      paused = false;
+      setStatus("connecting");
       source = new EventSource(`${API}/api/stream`);
       source.onmessage = (e) => {
         const next: Snapshot = JSON.parse(e.data);
         setSnapshot(next);
-        setConnected(true);
+        setStatus("live");
         // Keep the last result even after newer cases push it off the list.
         setExperiment((x) => {
           if (!x) return x;
@@ -131,18 +150,36 @@ export function useLivePayments() {
       };
       source.onerror = () => {
         // The browser gives up after an HTTP error, which a waking server can send.
-        setConnected(false);
+        setStatus("connecting");
         close();
         retry = setTimeout(open, 3000);
       };
     };
+    const someoneIsHere = () => {
+      lastSeen = Date.now();
+      if (paused) open();
+    };
+    const pauseIfForgotten = () => {
+      if (document.hidden || paused || Date.now() - lastSeen < PAUSE_AFTER_MINUTES * 60_000) return;
+      close();
+      paused = true;
+      setStatus("paused");
+    };
     // A hidden tab disconnects, so the free database can go back to sleep.
-    const onVisibility = () => (document.hidden ? close() : open());
+    const onVisibility = () => {
+      lastSeen = Date.now();
+      if (document.hidden) close();
+      else open();
+    };
 
     if (!document.hidden) open();
     document.addEventListener("visibilitychange", onVisibility);
+    SIGNS_OF_LIFE.forEach((e) => window.addEventListener(e, someoneIsHere, { passive: true }));
+    const check = setInterval(pauseIfForgotten, 5000);
     return () => {
       document.removeEventListener("visibilitychange", onVisibility);
+      SIGNS_OF_LIFE.forEach((e) => window.removeEventListener(e, someoneIsHere));
+      clearInterval(check);
       close();
     };
   }, []);
@@ -152,7 +189,7 @@ export function useLivePayments() {
     setExperiment({ orderId: order_id, kind });
   }, []);
 
-  return { snapshot, connected, experiment, breakPayment };
+  return { snapshot, status, experiment, breakPayment };
 }
 
 export const usd = (cents: number) =>

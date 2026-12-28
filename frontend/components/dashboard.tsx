@@ -1,8 +1,10 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useState } from "react";
 import {
   investigate,
+  PAUSE_AFTER_MINUTES,
   usd,
   useLivePayments,
   type Exception,
@@ -12,7 +14,9 @@ import {
   type Snapshot,
 } from "@/lib/api";
 import { AskAi, Case, Investigations, type Ask } from "@/components/investigations";
-import { Card, CAUSE_NAMES, KIND_NAMES, RightAnswer, useAction } from "@/components/ui";
+import { SiteNav } from "@/components/site-nav";
+import { Card, CAUSE_NAMES, KIND_NAMES, RightAnswer } from "@/components/ui";
+import { useAction } from "@/components/use-action";
 
 const FAULTS: { kind: Fault; label: string; story: string; waiting: string }[] = [
   {
@@ -51,7 +55,7 @@ const ACCOUNTS: Record<string, { name: string; sign: 1 | -1 }> = {
 };
 
 export function Dashboard() {
-  const { snapshot, connected, experiment, breakPayment } = useLivePayments();
+  const { snapshot, status, experiment, breakPayment } = useLivePayments();
   const [asked, setAsked] = useState<string | null>(null);
 
   async function ask(orderId: string) {
@@ -60,7 +64,8 @@ export function Dashboard() {
   }
 
   return (
-    <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6 sm:py-12">
+    <main className="mx-auto max-w-6xl px-4 py-6 sm:px-6 sm:py-8">
+      <SiteNav current="/" />
       <header className="flex flex-wrap items-start justify-between gap-4">
         <div className="max-w-2xl">
           <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">
@@ -74,11 +79,18 @@ export function Dashboard() {
         <p role="status" className="flex items-center gap-2 text-sm text-muted">
           <span
             aria-hidden
-            className={`size-2 rounded-full ${connected ? "bg-good" : "bg-muted"}`}
+            className={`size-2 rounded-full ${status === "live" ? "bg-good" : "bg-muted"}`}
           />
-          {connected ? "Live" : snapshot ? "Reconnecting" : "Connecting"}
+          {status === "live" ? "Live" : status === "paused" ? "Paused" : snapshot ? "Reconnecting" : "Connecting"}
         </p>
       </header>
+
+      {status === "paused" && (
+        <p className="mt-6 rounded-lg border border-rule bg-card p-4">
+          Paused to save the free server&apos;s data, because nobody has used this page for{" "}
+          {PAUSE_AFTER_MINUTES} minutes. Move the mouse or tap anywhere to continue.
+        </p>
+      )}
 
       {snapshot ? (
         <>
@@ -135,31 +147,50 @@ function WakingUp() {
   // A server that is awake answers at once, so don't flash the long message.
   if (seconds < 3) return <p className="mt-10 text-muted">Connecting to the live system…</p>;
 
+  const canMove = window.matchMedia("(prefers-reduced-motion: no-preference)").matches;
   return (
-    <section className="mt-10 rounded-lg border border-rule bg-card p-6 sm:p-8">
-      <h2 className="text-xl font-semibold">Waking up the server. Please stay on this page.</h2>
-      <p className="mt-2 max-w-prose text-muted">
-        This wait is normal. The demo runs on a free server that goes to sleep when nobody has
-        visited for a while, and waking it takes about a minute. The live dashboard will appear here
-        by itself.
-      </p>
-      <div aria-hidden className="mt-6 h-2 max-w-prose overflow-hidden rounded-full bg-rule">
-        <div
-          className="h-full rounded-full bg-good motion-safe:transition-[width] motion-safe:duration-1000 motion-safe:ease-linear"
-          style={{ width: `${Math.min(seconds / USUAL_WAKE_SECONDS, 0.97) * 100}%` }}
-        />
+    <section className="mt-10 grid items-start gap-8 rounded-lg border border-rule bg-card p-6 sm:p-8 lg:grid-cols-[2fr_3fr]">
+      <div>
+        <h2 className="text-xl font-semibold">Waking up the server. Please stay on this page.</h2>
+        <p className="mt-2 text-muted">
+          This wait is normal. The demo runs on a free server that goes to sleep when nobody has
+          visited for a while, and waking it takes about a minute. The live dashboard will appear
+          here by itself.
+        </p>
+        <div aria-hidden className="mt-6 h-2 overflow-hidden rounded-full bg-rule">
+          <div
+            className="h-full rounded-full bg-good motion-safe:transition-[width] motion-safe:duration-1000 motion-safe:ease-linear"
+            style={{ width: `${Math.min(seconds / USUAL_WAKE_SECONDS, 0.97) * 100}%` }}
+          />
+        </div>
+        <p className="mt-2 text-sm tabular-nums text-muted">
+          {seconds <= USUAL_WAKE_SECONDS + 30
+            ? `${seconds} seconds so far`
+            : "This is taking longer than usual, but the page is still trying."}
+        </p>
+        <p className="mt-6 text-muted">
+          You can also read the{" "}
+          <Link href="/scorecard" className="text-ink underline underline-offset-4">
+            scorecard
+          </Link>
+          . The server keeps waking up while you do.
+        </p>
       </div>
-      <p className="mt-2 text-sm tabular-nums text-muted">
-        {seconds <= USUAL_WAKE_SECONDS + 30
-          ? `${seconds} seconds so far`
-          : "This is taking longer than usual, but the page is still trying."}
-      </p>
-      <h3 className="mt-6 font-medium">Once it&apos;s awake, you can</h3>
-      <ol className="mt-1 max-w-prose list-inside list-decimal text-muted">
-        <li>Break a payment, such as charging a card twice.</li>
-        <li>Watch the system catch it and show its evidence.</li>
-        <li>Ask an AI why it happened, then approve or reject its fix.</li>
-      </ol>
+      <figure>
+        <video
+          className="aspect-[8/5] w-full rounded-md border border-rule"
+          src="/demo.mp4"
+          poster="/demo.jpg"
+          autoPlay={canMove}
+          muted
+          loop
+          playsInline
+          controls
+        />
+        <figcaption className="mt-2 text-sm text-muted">
+          While you wait: break a payment, watch the system catch it, and let an AI find out why.
+        </figcaption>
+      </figure>
     </section>
   );
 }

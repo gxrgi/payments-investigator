@@ -1,4 +1,3 @@
-import { useState } from "react";
 import type { Exception } from "@/lib/api";
 
 export const KIND_NAMES: Record<Exception["kind"], string> = {
@@ -21,25 +20,6 @@ export const CAUSE_NAMES: Record<string, string> = {
   unreported_refund: "Refund the shop was not told about",
   bank_fee: "Bank kept a fee",
 };
-
-/** Runs a request to the server, and keeps track of whether it is busy or went wrong. */
-export function useAction() {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  async function run(action: () => Promise<unknown>) {
-    setBusy(true);
-    setError(null);
-    try {
-      await action();
-    } catch (e) {
-      setError(e instanceof TypeError ? "Could not reach the server. Try again." : String((e as Error).message));
-    } finally {
-      setBusy(false);
-    }
-  }
-  return { busy, error, run };
-}
 
 export function Card({
   id,
